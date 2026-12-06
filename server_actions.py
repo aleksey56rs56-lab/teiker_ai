@@ -70,9 +70,10 @@ ACTIONS = {
     "create_channel", "delete_channel", "rename_channel",
     "create_role", "update_role", "delete_role",
     "assign_role", "remove_role", "set_channel_permissions",
+    "create_ticket", "close_ticket",
 }
 
-DANGEROUS = {"delete_channel", "delete_role"}
+DANGEROUS = {"delete_channel", "delete_role", "close_ticket"}
 
 
 def _norm(text):
@@ -181,6 +182,11 @@ def describe(action):
     if name == "set_channel_permissions":
         return (f"в канале «{action.get('channel')}» изменить права роли «{action.get('role')}»"
                 f" (allow: {action.get('allow') or '—'}, deny: {action.get('deny') or '—'})")
+    if name == "create_ticket":
+        where = f" в категории «{action['category']}»" if action.get("category") else ""
+        return f"открыть личный тикет{where} — доступ будет только у тебя и у меня"
+    if name == "close_ticket":
+        return "закрыть текущий тикет"
     return str(name)
 
 
@@ -210,6 +216,65 @@ def _find_member(guild, value):
 
 async def execute(guild, action, author):
     name = action.get("action")
+    who = getattr(author, "display_name", None) or str(author)
+
+    if name == "create_ticket":
+        me = guild.me
+        owner_id = getattr(author, "id", None)
+        if owner_id:
+            for ch in guild.text_channels:
+                if ch.topic == f"ticket-owner:{owner_id}":
+                    return f"У тебя уже открыт тикет {ch.mention} — пиши туда."
+        category = None
+        cat_name = str(action.get("category") or "Тикеты").strip()
+        for ch in guild.categories:
+            if ch.name.lower() == cat_name.lower():
+                category = ch
+                break
+        if category is None:
+            category = await guild.create_category(cat_name, reason=f"по просьбе {who}")
+        base = str(action.get("name") or "").strip() or f"ticket-{getattr(author, 'name', 'user')}"
+        base = re.sub(r"\s+", "-", base.lower())
+        base = re.sub(r"[^a-zа-я0-9\-_]", "", base)[:80] or "ticket"
+        overwrites = {
+            guild.default_role: discord.PermissionOverwrite(view_channel=False),
+            me: discord.PermissionOverwrite(view_channel=True, send_messages=True, read_message_history=True,
+                                            manage_channels=True, attach_files=True, embed_links=True),
+        }
+        if getattr(author, "id", None):
+            overwrites[author] = discord.PermissionOverwrite(
+                view_channel=True, send_messages=True, read_message_history=True,
+                attach_files=True, embed_links=True, add_reactions=True,
+            )
+        if action.get("support_role"):
+            support = _find_role(guild, action["support_role"])
+            if support:
+                overwrites[support] = discord.PermissionOverwrite(
+                    view_channel=True, send_messages=True, read_message_history=True)
+        channel = await guild.create_text_channel(
+            base, category=category, overwrites=overwrites,
+            topic=f"ticket-owner:{owner_id}" if owner_id else None,
+            reason=f"тикет от {who}",
+        )
+        await channel.send(
+            f"{author.mention if hasattr(author, 'mention') else who}, тикет открыт. "
+            "Пиши сюда без @ — я отвечаю. Канал видят только ты и бот. "
+            "Закрыть — напиши «закрой тикет»."
+        )
+        return f"Готово: {channel.mention} — доступ только у тебя и у бота."
+
+    if name == "close_ticket":
+        ch = None
+        owner_id = getattr(author, "id", None)
+        for channel in guild.text_channels:
+            if channel.topic == f"ticket-owner:{owner_id}" or (channel.name == str(action.get("name") or "") and channel.topic):
+                ch = channel
+                break
+        if not ch:
+            return "Не нашёл твой открытый тикет."
+        title = ch.name
+        await ch.delete(reason=f"тикет закрыт по просьбе {who}")
+        return f"Готово: тикет «{title}» удалён."
 
     if name == "create_channel":
         ch_type = CHANNEL_TYPES.get(str(action.get("type") or "text").lower(), discord.ChannelType.text)
@@ -227,7 +292,7 @@ async def execute(guild, action, author):
         if not channel:
             return f"Не нашёл канал «{action.get('name')}»."
         title = channel.name
-        await channel.delete(reason=f"по просьбе {author}")
+        await channel.delete(reason=f"по просьбе {who}")
         return f"Готово: канал «{title}» удалён."
 
     if name == "rename_channel":
@@ -242,7 +307,7 @@ async def execute(guild, action, author):
         role = await guild.create_role(
             name=action["name"], colour=parse_color(action.get("color")), permissions=perms,
             hoist=bool(action.get("hoist")), mentionable=bool(action.get("mentionable")),
-            reason=f"по просьбе {author}",
+            reason=f"по просьбе {who}",
         )
         extra = f" Не понял права: {', '.join(unknown)}." if unknown else ""
         return f"Готово: роль {role.mention} создана.{extra}"
@@ -256,7 +321,7 @@ async def execute(guild, action, author):
         if role >= guild.me.top_role:
             return f"Роль «{role.name}» выше моей — Discord не даст её изменить."
         perms, unknown = parse_permissions(action.get("permissions"))
-        kwargs = {"reason": f"по просьбе {author}"}
+        kwargs = {"reason": f"по просьбе {who}"}
         if action.get("new_name"):
             kwargs["name"] = action["new_name"]
         if action.get("color"):
@@ -280,7 +345,7 @@ async def execute(guild, action, author):
         if role >= guild.me.top_role:
             return f"Роль «{role.name}» выше моей — Discord не даст её удалить."
         title = role.name
-        await role.delete(reason=f"по просьбе {author}")
+        await role.delete(reason=f"по просьбе {who}")
         return f"Готово: роль «{title}» удалена."
 
     if name in ("assign_role", "remove_role"):
@@ -293,9 +358,9 @@ async def execute(guild, action, author):
         if role >= guild.me.top_role:
             return f"Роль «{role.name}» выше моей — Discord не даст её выдать."
         if name == "assign_role":
-            await member.add_roles(role, reason=f"по просьбе {author}")
+            await member.add_roles(role, reason=f"по просьбе {who}")
             return f"Готово: {member.display_name} получил роль «{role.name}»."
-        await member.remove_roles(role, reason=f"по просьбе {author}")
+        await member.remove_roles(role, reason=f"по просьбе {who}")
         return f"Готово: с {member.display_name} снята роль «{role.name}»."
 
     if name == "set_channel_permissions":
@@ -310,7 +375,7 @@ async def execute(guild, action, author):
         overwrite = channel.overwrites_for(role)
         overwrite.update(**{k: True for k, v in allow if v})
         overwrite.update(**{k: False for k, v in deny if v})
-        await channel.set_permissions(role, overwrite=overwrite, reason=f"по просьбе {author}")
+        await channel.set_permissions(role, overwrite=overwrite, reason=f"по просьбе {who}")
         return f"Готово: права роли «{role.name}» в {channel.mention} обновлены."
 
     return "Не понял, что сделать."
@@ -330,6 +395,8 @@ AGENT_PROMPT = """Ты управляешь Discord-сервером по про
 {"action":"assign_role","member":"имя или ник","role":"название"}
 {"action":"remove_role","member":"имя или ник","role":"название"}
 {"action":"set_channel_permissions","channel":"название","role":"название","allow":["права"],"deny":["права"]}
+{"action":"create_ticket","name":"тема тикета","category":"Тикеты","support_role":"роль поддержки"}
+{"action":"close_ticket"}
 
 Права пиши английскими именами discord.py: administrator, manage_guild, manage_channels, manage_roles,
 manage_messages, kick_members, ban_members, view_channel, send_messages, read_message_history,
@@ -338,6 +405,10 @@ add_reactions, priority_speaker, stream, create_instant_invite, manage_nicknames
 
 Правила:
 - Названия бери ровно как сказал пользователь, не придумывай свои.
+- Если просят открыть тикет, создать приватный канал для личного общения, «хочу поговорить отдельно» —
+  это create_ticket: в name кратко тема из просьбы (2-3 слова), category оставь «Тикеты»,
+  support_role указывай только если человек назвал роль поддержки.
+- Если просят закрыть тикет — close_ticket.
 - Только то, что просили: одно действие — один JSON.
 - Если просят несколько вещей сразу — выбери главную и скажи словами, что остальное нужно повторить отдельно.
 - Если это обычный вопрос или болтовня — отвечай обычным текстом, без JSON.
