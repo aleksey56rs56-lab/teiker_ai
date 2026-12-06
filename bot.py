@@ -10,10 +10,14 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+import server_actions as sa
+
 BASE = Path(__file__).resolve().parent
 LOG = BASE / "bot.log"
 CONVERSATIONS = defaultdict(lambda: deque(maxlen=12))
 COOLDOWNS = {}
+PENDING = {}
+PENDING_TTL = 120
 MAX_REPLY = 1900
 
 
@@ -53,13 +57,14 @@ SYSTEM_PROMPT = os.environ.get(
 
 intents = discord.Intents.default()
 intents.message_content = True
+intents.members = True
 bot = commands.Bot(command_prefix="!", intents=intents)
 
 
-async def ask_mistral(session, messages):
+async def ask_mistral(session, messages, system=None):
     payload = {
         "model": MODEL,
-        "messages": [{"role": "system", "content": SYSTEM_PROMPT}] + messages,
+        "messages": [{"role": "system", "content": system or SYSTEM_PROMPT}] + messages,
         "temperature": 0.4,
         "max_tokens": 800,
     }
@@ -162,9 +167,40 @@ async def help_cmd(interaction: discord.Interaction):
         "`/ask вопрос` — спросить нейросеть\n"
         "`/reset` — забыть историю диалога\n"
         "`/model` — текущая модель, `/model название` — сменить\n"
-        "Можно просто упомянуть меня через @ в сообщении.",
+        "Можно просто упомянуть меня через @ в сообщении.\n\n"
+        "**Управление сервером** (нужно право «Управление сервером»)\n"
+        "Напиши через @ обычным текстом: «создай роль Модератор с правом удалять сообщения», "
+        "«создай канал объявления», «переименуй канал чат в флудилку», «выдай Васе роль Модератор».\n"
+        "Удаление каналов и ролей, права администратора и модерации — только после подтверждения «да».",
         ephemeral=True,
     )
+
+
+def can_manage(member):
+    perms = getattr(member, "guild_permissions", None)
+    return bool(perms and (perms.administrator or perms.manage_guild))
+
+
+async def run_action(message, action):
+    try:
+        log(f"action {json.dumps(action, ensure_ascii=False)} by {message.author} in {message.guild}")
+        return await sa.execute(message.guild, action, message.author.display_name)
+    except discord.Forbidden:
+        return ("Discord не дал выполнить: у меня нет нужных прав. Выдай боту «Управление каналами», "
+                "«Управление ролями» и «Управлять сервером», а мою роль подними выше изменяемых.")
+    except Exception as e:
+        log(f"action error: {e!r}")
+        return f"Не получилось: {e}"
+
+
+def take_pending(key):
+    item = PENDING.get(key)
+    if not item:
+        return None
+    if time.time() - item["ts"] > PENDING_TTL:
+        PENDING.pop(key, None)
+        return None
+    return item
 
 
 @bot.event
@@ -179,20 +215,59 @@ async def on_message(message: discord.Message):
         if not text:
             await message.reply("Слушаю. Напиши вопрос или используй `/ask`.")
             return
+        key = (message.channel.id, message.author.id)
+        word = text.lower().strip(" !.,!?")
+        pending = take_pending(key)
+        if pending and word in ("да", "давай", "yes", "ок", "ok", "подтверждаю"):
+            PENDING.pop(key, None)
+            if not can_manage(message.author):
+                await message.reply("Менять сервер может только тот, у кого есть право «Управление сервером».")
+                return
+            async with message.channel.typing():
+                result = await run_action(message, pending["action"])
+            await message.reply(result)
+            return
+        if pending and word in ("нет", "no", "отмена", "отменить"):
+            PENDING.pop(key, None)
+            await message.reply("Отменил, ничего не менял.")
+            return
         if not cooldown_ok(message.author.id):
             await message.reply("Не так быстро, подожди пару секунд.")
             return
         history = CONVERSATIONS[message.author.id]
         history.append({"role": "user", "content": text})
+        system = sa.AGENT_PROMPT if message.guild else None
         async with message.channel.typing():
             async with aiohttp.ClientSession() as session:
-                answer, error = await ask_mistral(session, list(history))
+                answer, error = await ask_mistral(session, list(history), system=system)
         if error:
             history.pop()
             await message.reply(error)
             return
         history.append({"role": "assistant", "content": answer})
-        for chunk in split_text(answer):
+        action = sa.extract_action(answer) if message.guild else None
+        if action:
+            problem = sa.validate(action)
+            if problem:
+                await message.reply(problem)
+                return
+            if not can_manage(message.author):
+                await message.reply("Менять сервер может только тот, у кого есть право «Управление сервером».")
+                return
+            if sa.is_dangerous(action):
+                PENDING[key] = {"action": action, "ts": time.time()}
+                await message.reply(
+                    f"Собираюсь {sa.describe(action)}.\n"
+                    "Это необратимо. Ответь (снова упомянув меня) «да», чтобы выполнить, "
+                    "или «нет». Через 2 минуты отменю сам."
+                )
+                return
+            async with message.channel.typing():
+                result = await run_action(message, action)
+            await message.reply(result)
+            return
+        rest = sa.strip_action(answer, None)
+        for chunk in split_text(rest or answer):
             await message.reply(chunk)
         return
     await bot.process_commands(message)
