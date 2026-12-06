@@ -72,8 +72,8 @@ async def ask_mistral(session, messages):
         if r.status == 429:
             return None, "Лимит запросов исчерпан. Попробуй через минуту."
         if r.status != 200:
-            log(f"mistral {r.status}: {body[:300]}")
-            return None, f"Ошибка API ({r.status}). Проверь ключ и модель."
+            log(f"api {r.status} [{API_URL}] model={MODEL}: {body[:300]}")
+            return None, f"Ошибка API ({r.status}): {body[:200]}"
         data = json.loads(body)
     try:
         return data["choices"][0]["message"]["content"].strip(), None
@@ -112,7 +112,7 @@ def cooldown_ok(user_id, seconds=5):
 async def on_ready():
     try:
         synced = await bot.tree.sync()
-        log(f"logged in as {bot.user} | commands synced: {len(synced)} | model: {MODEL}")
+        log(f"logged in as {bot.user} | commands synced: {len(synced)} | model: {MODEL} | url: {API_URL}")
     except Exception as e:
         log(f"sync error: {e}")
     await bot.change_presence(activity=discord.CustomActivity(name="/ask — спросить нейросеть"))
