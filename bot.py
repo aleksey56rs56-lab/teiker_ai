@@ -34,7 +34,7 @@ def load_env():
                 continue
             key, value = line.split("=", 1)
             data[key.strip()] = value.strip().strip('"').strip("'")
-    for k in ("DISCORD_TOKEN", "MISTRAL_API_KEY", "MODEL", "SYSTEM_PROMPT"):
+    for k in ("DISCORD_TOKEN", "MISTRAL_API_KEY", "API_KEY", "API_URL", "MODEL", "SYSTEM_PROMPT"):
         if k in data:
             os.environ.setdefault(k, data[k])
     return data
@@ -42,14 +42,14 @@ def load_env():
 
 ENV = load_env()
 TOKEN = os.environ.get("DISCORD_TOKEN", "").strip()
-API_KEY = os.environ.get("MISTRAL_API_KEY", "").strip()
+API_KEY = (os.environ.get("API_KEY") or os.environ.get("MISTRAL_API_KEY", "")).strip()
 MODEL = os.environ.get("MODEL", "mistral-small-latest").strip()
+API_URL = os.environ.get("API_URL", "https://api.mistral.ai/v1/chat/completions").strip()
 SYSTEM_PROMPT = os.environ.get(
     "SYSTEM_PROMPT",
     "Ты дружелюбный помощник в Discord. Отвечай по-русски, по делу и без воды. "
     "Если просят код — давай рабочий код с коротким пояснением.",
 ).strip()
-API_URL = "https://api.mistral.ai/v1/chat/completions"
 
 intents = discord.Intents.default()
 intents.message_content = True
