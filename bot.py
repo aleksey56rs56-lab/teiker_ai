@@ -18,6 +18,7 @@ CONVERSATIONS = defaultdict(lambda: deque(maxlen=12))
 COOLDOWNS = {}
 PENDING = {}
 PENDING_TTL = 120
+TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
 
 
@@ -171,7 +172,10 @@ async def help_cmd(interaction: discord.Interaction):
         "**Управление сервером** (нужно право «Управление сервером»)\n"
         "Напиши через @ обычным текстом: «создай роль Модератор с правом удалять сообщения», "
         "«создай канал объявления», «переименуй канал чат в флудилку», «выдай Васе роль Модератор».\n"
-        "Удаление каналов и ролей, права администратора и модерации — только после подтверждения «да».",
+        "Удаление каналов и ролей, права администратора и модерации — только после подтверждения «да».\n\n"
+        "**Тикеты** (доступно всем)\n"
+        "«открой тикет по оплате» — создам приватный канал, который видишь только ты и я. "
+        "«закрой тикет» — удалю его.",
         ephemeral=True,
     )
 
@@ -181,10 +185,16 @@ def can_manage(member):
     return bool(perms and (perms.administrator or perms.manage_guild))
 
 
+def may_run(action, member):
+    if action.get("action") in TICKET_ACTIONS:
+        return True
+    return can_manage(member)
+
+
 async def run_action(message, action):
     try:
         log(f"action {json.dumps(action, ensure_ascii=False)} by {message.author} in {message.guild}")
-        return await sa.execute(message.guild, action, message.author.display_name)
+        return await sa.execute(message.guild, action, message.author)
     except discord.Forbidden:
         return ("Discord не дал выполнить: у меня нет нужных прав. Выдай боту «Управление каналами», "
                 "«Управление ролями» и «Управлять сервером», а мою роль подними выше изменяемых.")
@@ -203,11 +213,23 @@ def take_pending(key):
     return item
 
 
+def ticket_owner_id(channel):
+    topic = getattr(channel, "topic", None) or ""
+    if not topic.startswith("ticket-owner:"):
+        return None
+    try:
+        return int(topic.split(":", 1)[1])
+    except ValueError:
+        return None
+
+
 @bot.event
 async def on_message(message: discord.Message):
     if message.author.bot:
         return
-    if bot.user in message.mentions:
+    owner_id = ticket_owner_id(message.channel) if message.guild else None
+    in_own_ticket = owner_id is not None and message.author.id == owner_id
+    if bot.user in message.mentions or in_own_ticket:
         text = message.content
         for mention in (f"<@{bot.user.id}>", f"<@!{bot.user.id}>"):
             text = text.replace(mention, "")
@@ -220,7 +242,7 @@ async def on_message(message: discord.Message):
         pending = take_pending(key)
         if pending and word in ("да", "давай", "yes", "ок", "ok", "подтверждаю"):
             PENDING.pop(key, None)
-            if not can_manage(message.author):
+            if not may_run(pending["action"], message.author):
                 await message.reply("Менять сервер может только тот, у кого есть право «Управление сервером».")
                 return
             async with message.channel.typing():
@@ -251,7 +273,7 @@ async def on_message(message: discord.Message):
             if problem:
                 await message.reply(problem)
                 return
-            if not can_manage(message.author):
+            if not may_run(action, message.author):
                 await message.reply("Менять сервер может только тот, у кого есть право «Управление сервером».")
                 return
             if sa.is_dangerous(action):
