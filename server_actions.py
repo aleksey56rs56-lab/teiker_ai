@@ -1,0 +1,353 @@
+"""Действия бота на Discord-сервере по просьбе из чата.
+
+Модель возвращает JSON-описание действия, здесь оно проверяется и выполняется.
+Всё, что нельзя или опасно, отсекается до обращения к Discord API.
+"""
+
+import json
+import re
+
+import discord
+
+CHANNEL_TYPES = {"text": discord.ChannelType.text, "voice": discord.ChannelType.voice,
+                 "category": discord.ChannelType.category, "форум": discord.ChannelType.forum,
+                 "forum": discord.ChannelType.forum}
+
+PERM_ALIASES = {
+    "администратор": "administrator",
+    "управление сервером": "manage_guild",
+    "управление каналами": "manage_channels",
+    "управление ролями": "manage_roles",
+    "управление сообщениями": "manage_messages",
+    "управление никнеймами": "manage_nicknames",
+    "управление вебхуками": "manage_webhooks",
+    "управление ветками": "manage_threads",
+    "управление событиями": "manage_events",
+    "кикать": "kick_members",
+    "кик": "kick_members",
+    "банить": "ban_members",
+    "бан": "ban_members",
+    "упоминать всех": "mention_everyone",
+    "просмотр каналов": "view_channel",
+    "просмотр": "view_channel",
+    "читать сообщения": "read_message_history",
+    "история сообщений": "read_message_history",
+    "отправлять сообщения": "send_messages",
+    "писать": "send_messages",
+    "прикреплять файлы": "attach_files",
+    "встраивать ссылки": "embed_links",
+    "ставить реакции": "add_reactions",
+    "внешние эмодзи": "use_external_emojis",
+    "подключаться": "connect",
+    "говорить": "speak",
+    "заглушить": "mute_members",
+    "выключать микрофон": "mute_members",
+    "выключать звук": "deafen_members",
+    "перемещать": "move_members",
+    "приоритетный режим": "priority_speaker",
+    "трансляция": "stream",
+    "создавать приглашения": "create_instant_invite",
+    "создавать публичные ветки": "create_public_threads",
+    "создавать приватные ветки": "create_private_threads",
+    "модерировать участников": "moderate_members",
+    "тайм-аут": "moderate_members",
+    "журнал аудита": "view_audit_log",
+    "внешние эмоции": "use_external_emojis",
+}
+
+SAFE_PERMS = set(discord.Permissions.VALID_FLAGS) - {"administrator", "kick_members", "ban_members",
+                                                     "manage_guild", "manage_roles", "manage_channels",
+                                                     "manage_webhooks"}
+
+DANGEROUS_PERMS = {"administrator", "kick_members", "ban_members", "manage_guild", "manage_roles"}
+
+COLORS = {"красный": 0xE74C3C, "синий": 0x3498DB, "зелёный": 0x2ECC71, "зеленый": 0x2ECC71,
+          "жёлтый": 0xF1C40F, "желтый": 0xF1C40F, "оранжевый": 0xE67E22, "фиолетовый": 0x9B59B6,
+          "розовый": 0xE91E63, "чёрный": 0x010101, "черный": 0x010101, "белый": 0xFFFFFF,
+          "серый": 0x95A5A6, "бирюзовый": 0x1ABC9C}
+
+ACTIONS = {
+    "create_channel", "delete_channel", "rename_channel",
+    "create_role", "update_role", "delete_role",
+    "assign_role", "remove_role", "set_channel_permissions",
+}
+
+DANGEROUS = {"delete_channel", "delete_role"}
+
+
+def _norm(text):
+    return re.sub(r"\s+", " ", str(text or "")).strip().lower().strip("#").strip()
+
+
+def parse_permissions(items):
+    result = discord.Permissions.none()
+    unknown = []
+    for raw in items or []:
+        key = PERM_ALIASES.get(_norm(raw), _norm(raw).replace(" ", "_").replace("-", "_"))
+        if key in discord.Permissions.VALID_FLAGS:
+            result.update(**{key: True})
+        else:
+            unknown.append(str(raw))
+    return result, unknown
+
+
+def parse_color(value):
+    if value in (None, ""):
+        return None
+    if isinstance(value, int):
+        return discord.Colour(value)
+    text = str(value).strip().lower()
+    if text in COLORS:
+        return discord.Colour(COLORS[text])
+    text = text.lstrip("#")
+    try:
+        return discord.Colour(int(text, 16))
+    except ValueError:
+        return None
+
+
+def extract_action(text):
+    """Достаёт первое JSON-действие из ответа модели, если оно там есть."""
+    if not text:
+        return None
+    candidates = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+    candidates += re.findall(r"\{[^{}]*\"action\"[^{}]*\}", text, re.DOTALL)
+    for chunk in candidates:
+        try:
+            data = json.loads(chunk)
+        except Exception:
+            continue
+        if isinstance(data, dict) and data.get("action") in ACTIONS:
+            return data
+    return None
+
+
+def validate(action):
+    name = action.get("action")
+    if name not in ACTIONS:
+        return f"Неизвестное действие: {name}"
+    if name in ("create_channel", "rename_channel") and not str(action.get("name") or "").strip():
+        return "Не указано имя канала."
+    if name in ("delete_channel",) and not str(action.get("name") or action.get("id") or "").strip():
+        return "Не указан канал."
+    if name in ("create_role", "update_role", "delete_role") and not str(action.get("name") or "").strip():
+        return "Не указана роль."
+    if name in ("assign_role", "remove_role") and not (action.get("member") and action.get("role")):
+        return "Нужны имя участника и роль."
+    if name == "set_channel_permissions" and not (action.get("channel") and action.get("role")):
+        return "Нужны канал и роль."
+    return None
+
+
+def is_dangerous(action):
+    if action.get("action") in DANGEROUS:
+        return True
+    perms, _ = parse_permissions(action.get("permissions"))
+    if action.get("action") in ("create_role", "update_role") and any(getattr(perms, p) for p in DANGEROUS_PERMS):
+        return True
+    deny, _ = parse_permissions(action.get("deny"))
+    return action.get("action") == "set_channel_permissions" and any(getattr(deny, p) for p in DANGEROUS_PERMS)
+
+
+def describe(action):
+    name = action.get("action")
+    if name == "create_channel":
+        kind = {"text": "текстовый канал", "voice": "голосовой канал", "category": "категорию"}.get(
+            str(action.get("type") or "text").lower(), "канал")
+        where = f" в категории «{action['category']}»" if action.get("category") else ""
+        return f"создать {kind} «{action.get('name')}»{where}"
+    if name == "delete_channel":
+        return f"удалить канал «{action.get('name')}»"
+    if name == "rename_channel":
+        return f"переименовать канал «{action.get('name')}» в «{action.get('new_name')}»"
+    if name == "create_role":
+        perms = ", ".join(action.get("permissions") or []) or "без прав"
+        return f"создать роль «{action.get('name')}» ({perms})"
+    if name == "update_role":
+        changes = []
+        if action.get("new_name"):
+            changes.append(f"имя → «{action['new_name']}»")
+        if action.get("permissions"):
+            changes.append("права: " + ", ".join(action["permissions"]))
+        if action.get("color"):
+            changes.append(f"цвет {action['color']}")
+        return f"изменить роль «{action.get('name')}»" + (" (" + "; ".join(changes) + ")" if changes else "")
+    if name == "delete_role":
+        return f"удалить роль «{action.get('name')}»"
+    if name == "assign_role":
+        return f"выдать роль «{action.get('role')}» участнику {action.get('member')}"
+    if name == "remove_role":
+        return f"снять роль «{action.get('role')}» с {action.get('member')}"
+    if name == "set_channel_permissions":
+        return (f"в канале «{action.get('channel')}» изменить права роли «{action.get('role')}»"
+                f" (allow: {action.get('allow') or '—'}, deny: {action.get('deny') or '—'})")
+    return str(name)
+
+
+def _find_channel(guild, value):
+    text = _norm(value)
+    for ch in guild.channels:
+        if _norm(ch.name) == text:
+            return ch
+    return None
+
+
+def _find_role(guild, value):
+    text = _norm(value)
+    for role in guild.roles:
+        if _norm(role.name) == text:
+            return role
+    return None
+
+
+def _find_member(guild, value):
+    text = _norm(value)
+    for member in guild.members:
+        if _norm(member.name) == text or _norm(member.display_name) == text or text in _norm(member.display_name):
+            return member
+    return None
+
+
+async def execute(guild, action, author):
+    name = action.get("action")
+
+    if name == "create_channel":
+        ch_type = CHANNEL_TYPES.get(str(action.get("type") or "text").lower(), discord.ChannelType.text)
+        category = None
+        if action.get("category"):
+            found = _find_channel(guild, action["category"])
+            category = found if found and found.type == discord.ChannelType.category else None
+        channel = await guild.create_text_channel(action["name"], category=category) \
+            if ch_type == discord.ChannelType.text else await guild.create_voice_channel(action["name"], category=category) \
+            if ch_type == discord.ChannelType.voice else await guild.create_category(action["name"])
+        return f"Готово: создан канал {channel.mention}."
+
+    if name == "delete_channel":
+        channel = _find_channel(guild, action.get("name"))
+        if not channel:
+            return f"Не нашёл канал «{action.get('name')}»."
+        title = channel.name
+        await channel.delete(reason=f"по просьбе {author}")
+        return f"Готово: канал «{title}» удалён."
+
+    if name == "rename_channel":
+        channel = _find_channel(guild, action.get("name"))
+        if not channel:
+            return f"Не нашёл канал «{action.get('name')}»."
+        await channel.edit(name=action.get("new_name") or action.get("name"))
+        return f"Готово: канал переименован в «{channel.name}»."
+
+    if name == "create_role":
+        perms, unknown = parse_permissions(action.get("permissions"))
+        role = await guild.create_role(
+            name=action["name"], colour=parse_color(action.get("color")), permissions=perms,
+            hoist=bool(action.get("hoist")), mentionable=bool(action.get("mentionable")),
+            reason=f"по просьбе {author}",
+        )
+        extra = f" Не понял права: {', '.join(unknown)}." if unknown else ""
+        return f"Готово: роль {role.mention} создана.{extra}"
+
+    if name == "update_role":
+        role = _find_role(guild, action.get("name"))
+        if not role:
+            return f"Не нашёл роль «{action.get('name')}»."
+        if role.is_default():
+            return "Роль @everyone менять нельзя."
+        if role >= guild.me.top_role:
+            return f"Роль «{role.name}» выше моей — Discord не даст её изменить."
+        perms, unknown = parse_permissions(action.get("permissions"))
+        kwargs = {"reason": f"по просьбе {author}"}
+        if action.get("new_name"):
+            kwargs["name"] = action["new_name"]
+        if action.get("color"):
+            kwargs["colour"] = parse_color(action.get("color"))
+        if action.get("permissions"):
+            kwargs["permissions"] = perms
+        if "hoist" in action:
+            kwargs["hoist"] = bool(action["hoist"])
+        if "mentionable" in action:
+            kwargs["mentionable"] = bool(action["mentionable"])
+        await role.edit(**kwargs)
+        extra = f" Не понял права: {', '.join(unknown)}." if unknown else ""
+        return f"Готово: роль «{role.name}» обновлена.{extra}"
+
+    if name == "delete_role":
+        role = _find_role(guild, action.get("name"))
+        if not role:
+            return f"Не нашёл роль «{action.get('name')}»."
+        if role.is_default() or role.managed:
+            return "Эту роль удалить нельзя (@everyone или роль бота/интеграции)."
+        if role >= guild.me.top_role:
+            return f"Роль «{role.name}» выше моей — Discord не даст её удалить."
+        title = role.name
+        await role.delete(reason=f"по просьбе {author}")
+        return f"Готово: роль «{title}» удалена."
+
+    if name in ("assign_role", "remove_role"):
+        member = _find_member(guild, action.get("member"))
+        role = _find_role(guild, action.get("role"))
+        if not member:
+            return f"Не нашёл участника «{action.get('member')}»."
+        if not role:
+            return f"Не нашёл роль «{action.get('role')}»."
+        if role >= guild.me.top_role:
+            return f"Роль «{role.name}» выше моей — Discord не даст её выдать."
+        if name == "assign_role":
+            await member.add_roles(role, reason=f"по просьбе {author}")
+            return f"Готово: {member.display_name} получил роль «{role.name}»."
+        await member.remove_roles(role, reason=f"по просьбе {author}")
+        return f"Готово: с {member.display_name} снята роль «{role.name}»."
+
+    if name == "set_channel_permissions":
+        channel = _find_channel(guild, action.get("channel"))
+        role = _find_role(guild, action.get("role"))
+        if not channel:
+            return f"Не нашёл канал «{action.get('channel')}»."
+        if not role:
+            return f"Не нашёл роль «{action.get('role')}»."
+        allow, _ = parse_permissions(action.get("allow"))
+        deny, _ = parse_permissions(action.get("deny"))
+        overwrite = channel.overwrites_for(role)
+        overwrite.update(**{k: True for k, v in allow if v})
+        overwrite.update(**{k: False for k, v in deny if v})
+        await channel.set_permissions(role, overwrite=overwrite, reason=f"по просьбе {author}")
+        return f"Готово: права роли «{role.name}» в {channel.mention} обновлены."
+
+    return "Не понял, что сделать."
+
+
+AGENT_PROMPT = """Ты управляешь Discord-сервером по просьбе владельца.
+Если пользователь просит что-то сделать на сервере (создать/удалить/переименовать канал или роль,
+изменить права, выдать роль), ответь ТОЛЬКО одним JSON-объектом, без текста и без пояснений.
+
+Доступные действия и поля:
+{"action":"create_channel","name":"название","type":"text|voice|category","category":"существующая категория"}
+{"action":"delete_channel","name":"название"}
+{"action":"rename_channel","name":"старое","new_name":"новое"}
+{"action":"create_role","name":"название","color":"#5865F2","permissions":["права"],"hoist":true}
+{"action":"update_role","name":"название","new_name":"новое","color":"#hex","permissions":["права"]}
+{"action":"delete_role","name":"название"}
+{"action":"assign_role","member":"имя или ник","role":"название"}
+{"action":"remove_role","member":"имя или ник","role":"название"}
+{"action":"set_channel_permissions","channel":"название","role":"название","allow":["права"],"deny":["права"]}
+
+Права пиши английскими именами discord.py: administrator, manage_guild, manage_channels, manage_roles,
+manage_messages, kick_members, ban_members, view_channel, send_messages, read_message_history,
+mention_everyone, connect, speak, move_members, mute_members, deafen_members, attach_files, embed_links,
+add_reactions, priority_speaker, stream, create_instant_invite, manage_nicknames, manage_webhooks.
+
+Правила:
+- Названия бери ровно как сказал пользователь, не придумывай свои.
+- Только то, что просили: одно действие — один JSON.
+- Если просят несколько вещей сразу — выбери главную и скажи словами, что остальное нужно повторить отдельно.
+- Если это обычный вопрос или болтовня — отвечай обычным текстом, без JSON.
+"""
+
+
+def strip_action(text, action):
+    """Убирает JSON-блок действия из ответа, если модель добавила вокруг текст."""
+    if not text or not action:
+        return text
+    cleaned = re.sub(r"```(?:json)?\s*\{.*?\}\s*```", "", text, flags=re.DOTALL)
+    cleaned = re.sub(r"\{[^{}]*\"action\"[^{}]*\}", "", cleaned, flags=re.DOTALL)
+    return cleaned.strip()
