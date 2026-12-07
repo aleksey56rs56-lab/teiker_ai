@@ -643,6 +643,9 @@ async def handle_stats(send, guild):
             "name": guild.name, "created": created, "humans": humans, "bots": bots,
             "text": text_ch, "voice": voice, "roles": roles, "cats": cats,
         })
+        if not png:
+            await send(embed=embed)
+            return True
         embed.set_image(url="attachment://stats.png")
         await send(file=discord.File(io.BytesIO(png), "stats.png"), embed=embed)
     except Exception as e:
@@ -1093,6 +1096,9 @@ async def pipeline(send, text, guild, member, channel, key):
             return
         try:
             png = cards.weather_card(data)
+            if not png:
+                await send(embed=embed)
+                return
             embed.set_image(url="attachment://weather.png")
             await send(file=discord.File(io.BytesIO(png), "weather.png"), embed=embed)
         except Exception as e:
@@ -1244,7 +1250,7 @@ async def version_cmd(interaction: discord.Interaction):
     new_weather = hasattr(open_meteo, "weather_data")
     await interaction.response.send_message(
         f"Сборка: `{BUILD}`\n"
-        f"Карточки: {'да' if cards else 'нет (нет pillow)'}\n"
+        f"Карточки: {'да' if cards and cards.fonts_available() else 'нет (нужен pillow и шрифт в fonts/)'}\n"
         f"open_meteo: {'новый' if new_weather else 'старый — залей open_meteo.py'}",
         ephemeral=True,
     )
