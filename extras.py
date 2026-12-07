@@ -10,9 +10,41 @@ from pathlib import Path
 import aiohttp
 
 BASE = Path(__file__).resolve().parent
-REMIND_FILE = BASE / "reminders.json"
-GIVEAWAY_FILE = BASE / "giveaways.json"
-AUTOPOST_FILE = BASE / "autoposts.json"
+
+
+def _data_dir():
+    import os
+
+    env = os.environ.get("DATA_DIR")
+    candidates = []
+    if env:
+        candidates.append(Path(env))
+    if os.name != "nt":
+        candidates.append(Path("/app/data"))
+    candidates.append(BASE / "data")
+    candidates.append(BASE)
+    for path in candidates:
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            probe = path / ".write_test"
+            probe.write_text("ok", encoding="utf-8")
+            probe.unlink()
+            return path
+        except Exception:
+            continue
+    return BASE
+
+
+DATA_DIR = _data_dir()
+
+
+def storage_path(name):
+    return DATA_DIR / name
+
+
+REMIND_FILE = storage_path("reminders.json")
+GIVEAWAY_FILE = storage_path("giveaways.json")
+AUTOPOST_FILE = storage_path("autoposts.json")
 
 CBR_URL = "https://www.cbr-xml-daily.ru/daily_json.js"
 
