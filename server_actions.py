@@ -20,7 +20,7 @@ CHANNEL_TYPES = {"text": discord.ChannelType.text, "voice": discord.ChannelType.
                  "forum": discord.ChannelType.forum}
 
 PERM_ALIASES = {
-    "администратор": "administrator",
+    # "администратор": "administrator",
     "управление сервером": "manage_guild",
     "управление каналами": "manage_channels",
     "управление ролями": "manage_roles",
@@ -440,6 +440,8 @@ async def execute(guild, action, author):
             return f"Не нашёл роль «{action.get('role')}»."
         if role >= guild.me.top_role:
             return f"Роль «{role.name}» выше моей — Discord не даст её выдать."
+        if name == "assign_role" and member.id == guild.me.id:
+            return "Себе роль выдать не могу — выбери участника."
         if name == "assign_role":
             await member.add_roles(role, reason=f"по просьбе {who}")
             return f"Готово: {member.display_name} получил роль «{role.name}»."
