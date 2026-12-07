@@ -303,3 +303,20 @@ def format_discord(text):
     text = "\n".join(out)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
+
+
+def load_json(path, default=None):
+    try:
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, (dict, list)) else (default if default is not None else {})
+    except Exception:
+        pass
+    return default if default is not None else {}
+
+
+def save_json(path, data):
+    try:
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception:
+        pass
