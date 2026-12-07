@@ -22,12 +22,14 @@ def load_env():
 
 
 load_env()
-key = os.environ.get("MISTRAL_API_KEY", "").strip()
+key = (os.environ.get("API_KEY") or os.environ.get("MISTRAL_API_KEY", "")).strip()
+url = os.environ.get("API_URL", "https://api.mistral.ai/v1/chat/completions").strip()
 model = os.environ.get("MODEL", "mistral-small-latest").strip()
 token = os.environ.get("DISCORD_TOKEN", "").strip()
 
-print("Ключ Mistral:", "есть" if key else "НЕТ")
+print("API-ключ:", "есть" if key else "НЕТ")
 print("Токен Discord:", "есть" if token else "НЕТ")
+print("URL:", url)
 print("Модель:", model)
 
 if not key:
@@ -39,23 +41,46 @@ payload = {
     "max_tokens": 20,
 }
 req = urllib.request.Request(
-    "https://api.mistral.ai/v1/chat/completions",
+    url,
     data=json.dumps(payload).encode("utf-8"),
     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
 )
 try:
-    with urllib.request.urlopen(req, timeout=60) as r:
+    with urllib.request.urlopen(req, timeout=90) as r:
         data = json.loads(r.read().decode("utf-8"))
-    print("Ответ модели:", data["choices"][0]["message"]["content"].strip())
-    print("OK — ключ рабочий.")
+    text = data["choices"][0]["message"]["content"].strip()
+    print("Ответ модели:", text)
+    print("OK — связка работает.")
 except urllib.error.HTTPError as e:
     body = e.read().decode("utf-8", "ignore")
-    print(f"Ошибка HTTP {e.code}: {body[:300]}")
+    print(f"Ошибка HTTP {e.code}: {body[:400]}")
     if e.code == 401:
-        print("Ключ неверный или удалён.")
+        print("Ключ неверный или без нужных прав.")
+    elif e.code == 402:
+        print("Провайдер требует оплату — смени провайдера или модель.")
     elif e.code == 404:
-        print("Модель недоступна на твоём тарифе — попробуй open-mistral-nemo.")
+        print("Модель или URL не найдены — проверь MODEL и API_URL.")
     elif e.code == 429:
         print("Лимит запросов — попробуй позже.")
 except Exception as e:
     print("Нет связи с API:", e)
+
+image_model = os.environ.get("IMAGE_MODEL", "@cf/black-forest-labs/flux-1-schnell").strip()
+base = url.split("/ai/v1/")[0].rstrip("/")
+img_url = f"{base}/ai/run/{image_model}"
+print("Модель картинок:", image_model)
+img_payload = {"prompt": "новогодняя ёлка, минимализм", "steps": 2}
+img_req = urllib.request.Request(
+    img_url,
+    data=json.dumps(img_payload).encode("utf-8"),
+    headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+)
+try:
+    with urllib.request.urlopen(img_req, timeout=120) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    b64 = (data.get("result") or {}).get("image") or ""
+    print("Картинка:", "OK, base64 " + str(len(b64)) + " симв." if b64 else "пусто")
+except urllib.error.HTTPError as e:
+    print(f"Картинки: ошибка HTTP {e.code}: {e.read().decode('utf-8', 'ignore')[:200]}")
+except Exception as e:
+    print("Картинки: нет связи:", e)
