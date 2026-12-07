@@ -39,7 +39,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-gigaroute"
+BUILD = "2026-12-08-diag"
 
 
 def log(msg):
@@ -49,7 +49,10 @@ def log(msg):
             f.write(line + "\n")
     except Exception:
         pass
-    print(line)
+    try:
+        print(line, flush=True)
+    except Exception:
+        pass
 
 
 def load_env():
@@ -475,6 +478,7 @@ def build_profiles():
 
 PROFILES = build_profiles()
 DEAD_UNTIL = {}
+LAST_USED = {"model": "", "ts": 0}
 
 
 def profile_key(prof):
@@ -655,6 +659,8 @@ async def ask_mistral(session, messages, system=None):
             continue
 
         if status == 200 and text:
+            LAST_USED["model"] = prof["model"]
+            LAST_USED["ts"] = time.time()
             if prof["model"] != MODEL:
                 log(f'fallback -> {prof["model"]}')
             return text, None
@@ -1972,6 +1978,20 @@ async def version_cmd(interaction: discord.Interaction):
         f"Владелец бота: {owners}",
         ephemeral=True,
     )
+
+
+@bot.tree.command(name="diag", description="Состояние моделей и сборка")
+async def diag_cmd(interaction: discord.Interaction):
+    now = time.time()
+    lines = [f"Сборка: `{BUILD}`", "Цепочка:"]
+    for prof in PROFILES:
+        left = int(DEAD_UNTIL.get(profile_key(prof), 0) - now)
+        state = f"пауза {left} с" if left > 0 else "готов"
+        lines.append(f"• `{prof['model']}` — {state}")
+    used = LAST_USED.get("model") or "ещё не отвечал"
+    ago = int(now - LAST_USED.get("ts", 0)) if LAST_USED.get("ts") else 0
+    lines.append(f"Последний ответ: `{used}`" + (f" ({ago} с назад)" if ago else ""))
+    await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
 
 @bot.tree.command(name="reminders", description="Мои напоминания")
