@@ -102,26 +102,49 @@ DRAW_VERB_RE = re.compile(
 DRAW_OBJECT_RE = re.compile(r"(картинк|изображени|пикчу|рисунок|иллюстрац)", re.IGNORECASE)
 DRAW_STRONG_RE = re.compile(r"(логотип|лого\b|аватарк|баннер|обои|постер|наклейк|обложк|арт\b|арт-)", re.IGNORECASE)
 SERVER_WORD_RE = re.compile(r"(канал|роль|категор|сервер)", re.IGNORECASE)
-WEATHER_RE = re.compile(r"(погод|прогноз|температур|градус|дожд|снегопад|ветер|жарко|холодно|мороз)", re.IGNORECASE)
+WEATHER_RE = re.compile(r"(погод|прогноз|температур|градус)", re.IGNORECASE)
+WEATHER_EXTRA_RE = re.compile(r"(дожд|снегопад|ветер|мороз|холодно|жарко|тепло|прохладно)", re.IGNORECASE)
+WEATHER_NEGATIVE_RE = re.compile(
+    r"(не\s+надо|не\s+нужно|не\s+про|отстань\s+с|без)\s+(мне\s+)?(погод|прогноз)", re.IGNORECASE
+)
+WEATHER_QUESTION_RE = re.compile(
+    r"(как(ая|ой|ое|ие)|сколько|что|будет|сейчас|сегодня|завтра|на\s+улице|\?)", re.IGNORECASE
+)
 CITY_IN_RE = re.compile(
-    r"\bв\s+(?:городе\s+|г\.\s*|пос[её]лке\s+|селе\s+|деревне\s+|пгт\s+)?([А-ЯЁA-Z][\w\-]{2,})",
+    r"\bв\s+(?:городе\s+|г\.\s*|пос[её]лке\s+|селе\s+|деревне\s+|пгт\s+)?"
+    r"([А-ЯЁA-Z][\w\-]{2,}(?:\s+[А-ЯЁA-Z][\w\-]{2,})?)",
     re.UNICODE,
 )
+CITY_STOP = {"погода", "прогноз", "сегодня", "завтра", "сейчас", "какая", "какой", "скажи",
+             "город", "городе", "пскове", "москве", "температура", "градусов", "будет"}
 
 
 def is_weather_request(text):
-    return bool(WEATHER_RE.search(text or ""))
+    text = text or ""
+    if WEATHER_NEGATIVE_RE.search(text):
+        return False
+    if WEATHER_RE.search(text):
+        if extract_city(text):
+            return True
+        if WEATHER_QUESTION_RE.search(text):
+            return True
+        return text.strip().lower() in ("погода", "погода?", "прогноз", "прогноз?")
+    if WEATHER_EXTRA_RE.search(text):
+        return extract_city(text) is not None
+    return False
 
 
 def extract_city(text):
-    match = CITY_IN_RE.search(text or "")
+    text = text or ""
+    match = CITY_IN_RE.search(text)
     if match:
         return match.group(1).strip("«»\"',.!?")
-    match = re.search(r"(?:погод\w*|прогноз\w*)[^.!?]*?\b([А-ЯЁA-Z][а-яёa-z\-]{2,})", text or "", re.UNICODE)
-    if match:
-        word = match.group(1)
-        if word.lower() not in ("погода", "прогноз", "сегодня", "завтра", "сейчас", "завтрашний"):
-            return word.strip("«»\"',.!?")
+    match = re.search(r"(?:погод\w*|прогноз\w*)[^.!?]*?\b([А-ЯЁA-Z][а-яёa-z\-]{2,})", text, re.UNICODE)
+    if match and match.group(1).lower() not in CITY_STOP:
+        return match.group(1).strip("«»\"',.!?")
+    for word in re.findall(r"[А-ЯЁA-Z][а-яёa-z\-]{2,}", text):
+        if word.lower() not in CITY_STOP:
+            return word
     return None
 BOT_CREATE_RE = re.compile(
     r"(?:созда|сдела|запусти|подними|добав|нужен|хочу)\w*\s+(?:мне\s+)?(?:ещ[её]\s+|нов\w+\s+)*бот\w*",
