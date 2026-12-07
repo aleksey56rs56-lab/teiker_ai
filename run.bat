@@ -1,8 +1,13 @@
 @echo off
-chcp 65001 >nul
+setlocal
 cd /d "%~dp0"
-echo Запуск бота...
-"%~dp0venv\Scripts\python.exe" bot.py
+echo Folder: %CD%
+if not exist "%~dp0venv\Scripts\python.exe" (
+  echo [ERROR] venv not found in %~dp0
+  pause
+  exit /b 1
+)
+"%~dp0venv\Scripts\python.exe" "%~dp0bot.py"
 echo.
-echo Бот остановлен. Нажми любую клавишу.
-pause >nul
+echo Bot stopped. Press any key.
+pause

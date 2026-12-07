@@ -21,76 +21,11 @@ CONVERSATIONS = defaultdict(lambda: deque(maxlen=12))
 COOLDOWNS = {}
 PENDING = {}
 PENDING_TTL = 120
-TICKET_ACTIONS = {"create_ticket", "close_ticket"}
-
-COMMAND_RE = re.compile(
-    r"(?<![\wа-яё])(создай|создайте|сделай|сделайте|добавь|добавьте|удали|удалите|убери|уберите|"
-    r"переименуй|переименуйте|выдай|выдайте|сними|снимите|запрети|запретите|разреши|разрешите|"
-    r"открой|откройте|закрой|закройте|настрой|настройте|измени|измените|поменяй|поменяйте|"
-    r"подними|поднимите|опусти|опустите|скрой|скройте|поставь|поставьте|дай|делай|делайте|"
-    r"выполняй|выполняйте|приступай|приступайте|погнали|поехали)(?![\wа-яё])"
-    r"|(?<![\wа-яё])хочу\b.*\b(тикет|канал|роль)\w*"
-    r"|(?<![\wа-яё])наедине(?![\wа-яё])",
-    re.IGNORECASE,
-)
-
-
-def looks_like_command(text):
-    return bool(COMMAND_RE.search(text or ""))
-
-
-CORRECTION_RE = re.compile(
-    r"(не то|не так|не ту|не просил|не просила|отмени|откати|неправильно|убери это|ты че|нахуй ты)",
-    re.IGNORECASE,
-)
-REMEMBER_RE = re.compile(r"^\s*(запомни|заучи|в правило|учись)\b[:,]?\s*(.+)$", re.IGNORECASE)
 LAST_ACTION = {}
 GUILD_LOCKS = defaultdict(asyncio.Lock)
 IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
-
-DRAW_VERB_RE = re.compile(
-    r"(?<![\wа-яё])(нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|нарисуем|"
-    r"сделай|сделайте|создай|создайте|нужен|нужна|нужно|хочу)(?![\wа-яё])",
-    re.IGNORECASE,
-)
-DRAW_OBJECT_RE = re.compile(
-    r"(картинк|изображени|пикчу|рисунок|иллюстрац)",
-    re.IGNORECASE,
-)
-DRAW_STRONG_RE = re.compile(
-    r"(логотип|лого\b|аватарк|баннер|обои|постер|наклейк|обложк|арт\b|арт-)",
-    re.IGNORECASE,
-)
-SERVER_WORD_RE = re.compile(r"(канал|роль|категор|сервер)", re.IGNORECASE)
-DRAW_CLEAN_RE = re.compile(
-    r"^(?:\s*(?:нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|нарисуем|"
-    r"сделай|сделайте|создай|создайте|пожалуйста|мне|нужен|нужна|нужно|хочу|давай)\b[\s,:.!—-]*)+",
-    re.IGNORECASE,
-)
-
-
-def is_draw_request(text):
-    text = text or ""
-    if re.search(r"(?<![\wа-яё])(нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|нарисуем)(?![\wа-яё])",
-                 text, re.IGNORECASE):
-        return True
-    if not (DRAW_VERB_RE.search(text) and (DRAW_OBJECT_RE.search(text) or DRAW_STRONG_RE.search(text))):
-        return False
-    if SERVER_WORD_RE.search(text) and not DRAW_STRONG_RE.search(text):
-        return False
-    return True
-
-
-def draw_prompt(text):
-    result = text
-    for _ in range(4):
-        cleaned = DRAW_CLEAN_RE.sub("", result).strip()
-        if cleaned == result:
-            break
-        result = cleaned
-    return result or text
-
+TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
 
 
@@ -127,11 +62,155 @@ SYSTEM_PROMPT = os.environ.get(
     "Ты дружелюбный помощник в Discord. Отвечай по-русски, по делу и без воды. "
     "Если просят код — давай рабочий код с коротким пояснением.",
 ).strip()
+BOT_NAME = os.environ.get("BOT_NAME", "").strip()
+BOT_AVATAR = os.environ.get("BOT_AVATAR", "").strip()
 
 intents = discord.Intents.default()
 intents.message_content = True
 intents.members = True
 bot = commands.Bot(command_prefix="!", intents=intents)
+
+
+COMMAND_RE = re.compile(
+    r"(?<![\wа-яё])(создай|создайте|сделай|сделайте|добавь|добавьте|удали|удалите|убери|уберите|"
+    r"переименуй|переименуйте|выдай|выдайте|сними|снимите|запрети|запретите|разреши|разрешите|"
+    r"открой|откройте|закрой|закройте|настрой|настройте|измени|измените|поменяй|поменяйте|"
+    r"подними|поднимите|опусти|опустите|скрой|скройте|поставь|поставьте|дай|делай|делайте|"
+    r"выполняй|выполняйте|приступай|приступайте|погнали|поехали)(?![\wа-яё])"
+    r"|(?<![\wа-яё])хочу\b.*\b(тикет|канал|роль)\w*"
+    r"|(?<![\wа-яё])наедине(?![\wа-яё])",
+    re.IGNORECASE,
+)
+
+CORRECTION_RE = re.compile(
+    r"(не то|не так|не ту|не просил|не просила|отмени|откати|неправильно|убери это|ты че|нахуй ты)",
+    re.IGNORECASE,
+)
+REMEMBER_RE = re.compile(r"^\s*(запомни|заучи|в правило|учись)\b[:,]?\s*(.+)$", re.IGNORECASE)
+
+DRAW_VERB_RE = re.compile(
+    r"(?<![\wа-яё])(нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|нарисуем|"
+    r"сделай|сделайте|создай|создайте|нужен|нужна|нужно|хочу)(?![\wа-яё])",
+    re.IGNORECASE,
+)
+DRAW_OBJECT_RE = re.compile(r"(картинк|изображени|пикчу|рисунок|иллюстрац)", re.IGNORECASE)
+DRAW_STRONG_RE = re.compile(r"(логотип|лого\b|аватарк|баннер|обои|постер|наклейк|обложк|арт\b|арт-)", re.IGNORECASE)
+SERVER_WORD_RE = re.compile(r"(канал|роль|категор|сервер)", re.IGNORECASE)
+DRAW_CLEAN_RE = re.compile(
+    r"^(?:\s*(?:нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|нарисуем|"
+    r"сделай|сделайте|создай|создайте|пожалуйста|мне|нужен|нужна|нужно|хочу|давай)\b[\s,:.!—-]*)+",
+    re.IGNORECASE,
+)
+
+IDENTITY_NAME_RE = re.compile(
+    r"(?:смени|поменяй|измени|поставь|обнови)\s+(?:себе\s+)?(?:имя|ник)\s*(?:на|—|-|:)?\s*[«\"']?([^»\"'\n,;.!?]+)",
+    re.IGNORECASE,
+)
+IDENTITY_ALT_NAME_RE = re.compile(
+    r"(?:называйся|зови себя|теперь тебя зовут|твоё имя(?: теперь)?)\s*[«\"']?([^»\"'\n,;.!?]+)",
+    re.IGNORECASE,
+)
+IDENTITY_AVATAR_RE = re.compile(
+    r"(?:поставь|поставить|смени|сгенерируй|сделай|обнови)\s+(?:себе\s+|свою\s+|свой\s+|новую\s+)?"
+    r"(?:аватарк[уи]|аватар|аву)\b(.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def looks_like_command(text):
+    return bool(COMMAND_RE.search(text or ""))
+
+
+def is_draw_request(text):
+    text = text or ""
+    if re.search(
+        r"(?<![\wа-яё])(нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|нарисуем)(?![\wа-яё])",
+        text,
+        re.IGNORECASE,
+    ):
+        return True
+    if not (DRAW_VERB_RE.search(text) and (DRAW_OBJECT_RE.search(text) or DRAW_STRONG_RE.search(text))):
+        return False
+    if SERVER_WORD_RE.search(text) and not DRAW_STRONG_RE.search(text):
+        return False
+    return True
+
+
+def draw_prompt(text):
+    out = DRAW_CLEAN_RE.sub("", text or "").strip()
+    return out or text
+
+
+def _clean_name(value):
+    name = re.sub(r"[«»\"']", "", value or "").strip(" .,:;!?-—")
+    return name[:32].strip()
+
+
+def parse_identity(text):
+    text = text or ""
+    if SERVER_WORD_RE.search(text) and not re.search(r"(себе|себя|свою|свой|твоё|твое)", text, re.IGNORECASE):
+        return None
+    name = None
+    match = IDENTITY_NAME_RE.search(text) or IDENTITY_ALT_NAME_RE.search(text)
+    if match:
+        raw = match.group(1)
+        raw = re.split(r"\s+и\s+(?:поставь|смени|сделай|сгенерируй|обнови)", raw, flags=re.IGNORECASE)[0]
+        raw = re.split(r"\s+и\s+(?:аватарк|аву\b|аватар\b)", raw, flags=re.IGNORECASE)[0]
+        name = _clean_name(raw) or None
+    prompt = None
+    avatar = IDENTITY_AVATAR_RE.search(text)
+    if not avatar:
+        avatar = re.search(r"(?:аватарк[уи]|аву\b|аватар)\b(.*)$", text, re.IGNORECASE | re.DOTALL)
+    if avatar:
+        rest = re.sub(r"^\s*(?:на|—|-|:|,)\s*", "", avatar.group(1) or "").strip()
+        rest = re.sub(r"\s+и\s+.*$", "", rest).strip(" .,")
+        if rest and not re.search(r"(поставь|смени|сделай)\b", rest, re.IGNORECASE):
+            prompt = rest[:300]
+            if len(prompt) < 40:
+                prompt = f"{prompt}, логотип Discord-бота, круглый значок"
+    if avatar and not prompt:
+        prompt = (
+            f"стильный логотип для Discord-бота по имени {name}"
+            if name
+            else "стильный логотип для Discord-бота, минимализм, тёмный фон"
+        )
+    if not name and not avatar:
+        return None
+    return name, prompt
+
+
+def split_text(text, size=MAX_REPLY):
+    parts = []
+    while len(text) > size:
+        cut = text.rfind("\n", 0, size)
+        if cut < size // 2:
+            cut = size
+        parts.append(text[:cut])
+        text = text[cut:].lstrip("\n")
+    if text:
+        parts.append(text)
+    return parts
+
+
+async def send_parts(send, text):
+    for chunk in split_text(text or ""):
+        await send(chunk)
+
+
+def cooldown_ok(user_id, seconds=5):
+    now = time.time()
+    if now - COOLDOWNS.get(user_id, 0) < seconds:
+        return False
+    COOLDOWNS[user_id] = now
+    return True
+
+
+def image_cd_ok(user_id):
+    now = time.time()
+    if now - IMAGE_CD.get(user_id, 0) < IMAGE_COOLDOWN:
+        return False
+    IMAGE_CD[user_id] = now
+    return True
 
 
 async def ask_mistral(session, messages, system=None):
@@ -160,101 +239,6 @@ async def ask_mistral(session, messages, system=None):
         return None, "Модель вернула пустой ответ."
 
 
-def split_text(text, size=MAX_REPLY):
-    parts = []
-    while len(text) > size:
-        cut = text.rfind("\n", 0, size)
-        if cut < size // 2:
-            cut = size
-        parts.append(text[:cut])
-        text = text[cut:].lstrip("\n")
-    if text:
-        parts.append(text)
-    return parts
-
-
-async def send_answer(target, text):
-    for chunk in split_text(text):
-        await target.send(chunk)
-
-
-def cooldown_ok(user_id, seconds=5):
-    now = time.time()
-    if now - COOLDOWNS.get(user_id, 0) < seconds:
-        return False
-    COOLDOWNS[user_id] = now
-    return True
-
-
-@bot.event
-async def on_ready():
-    try:
-        synced = await bot.tree.sync()
-        log(f"logged in as {bot.user} | commands synced: {len(synced)} | model: {MODEL} | url: {API_URL}")
-    except Exception as e:
-        log(f"sync error: {e}")
-    await bot.change_presence(activity=discord.CustomActivity(name="/ask — спросить нейросеть"))
-
-
-@bot.tree.command(name="ask", description="Задать вопрос нейросети")
-@app_commands.describe(вопрос="Что спросить")
-async def ask_cmd(interaction: discord.Interaction, вопрос: str):
-    if not cooldown_ok(interaction.user.id):
-        await interaction.response.send_message("Не так быстро, подожди пару секунд.", ephemeral=True)
-        return
-    await interaction.response.defer(thinking=True)
-
-    async def send(text, file=None):
-        await (interaction.followup.send(text, file=file) if file else interaction.followup.send(text))
-
-    key = (interaction.channel_id, interaction.user.id)
-    await pipeline(send, вопрос, interaction.guild, interaction.user, interaction.channel, key)
-
-
-@bot.tree.command(name="reset", description="Очистить историю диалога")
-async def reset_cmd(interaction: discord.Interaction):
-    CONVERSATIONS.pop(interaction.user.id, None)
-    await interaction.response.send_message("История очищена.", ephemeral=True)
-
-
-@bot.tree.command(name="model", description="Показать или сменить модель")
-@app_commands.describe(название="Например mistral-small-latest или open-mistral-nemo")
-async def model_cmd(interaction: discord.Interaction, название: str = None):
-    global MODEL
-    if название:
-        MODEL = название.strip()
-        log(f"model changed to {MODEL} by {interaction.user}")
-        await interaction.response.send_message(f"Модель: `{MODEL}`", ephemeral=True)
-    else:
-        await interaction.response.send_message(f"Сейчас используется `{MODEL}`", ephemeral=True)
-
-
-@bot.tree.command(name="help", description="Что умеет бот")
-async def help_cmd(interaction: discord.Interaction):
-    await interaction.response.send_message(
-        "**Команды**\n"
-        "`/ask вопрос` — спросить нейросеть\n"
-        "`/reset` — забыть историю диалога\n"
-        "`/model` — текущая модель, `/model название` — сменить\n"
-        "Можно просто упомянуть меня через @ в сообщении.\n\n"
-        "**Управление сервером** (нужно право «Управление сервером»)\n"
-        "Напиши через @ обычным текстом: «создай роль Модератор с правом удалять сообщения», "
-        "«создай канал объявления», «переименуй канал чат в флудилку», «выдай Васе роль Модератор», "
-        "«поставь тему канала общий и слоумод 10 секунд», «запрети роли Гость писать в новости». "
-        "Можно пачкой: «сделай сервер новогодним». "
-        "Удаление каналов и ролей, права администратора и модерации — только после подтверждения «да».\n\n"
-        "**Тикеты** (доступно всем)\n"
-        "«открой тикет по оплате» — создам приватный канал, который видишь только ты и я. "
-        "«закрой тикет» — удалю его.\n\n"
-        "**Картинки** (доступно всем)\n"
-        "«нарисуй кота в снегу» — пришлю картинку (Flux Schnell, бесплатно).\n\n"
-        "**Обучение**\n"
-        "«запомни: не создавай роль без слова создай» — правило попадёт в промпт.\n"
-        "Если я сделал лишнее и ты напишешь «я не просил» — запомню, что на такую фразу действовать нельзя.",
-        ephemeral=True,
-    )
-
-
 def can_manage(member):
     perms = getattr(member, "guild_permissions", None)
     return bool(perms and (perms.administrator or perms.manage_guild))
@@ -271,8 +255,10 @@ async def run_action(guild, member, action):
         log(f"action {json.dumps(action, ensure_ascii=False)} by {member} in {guild}")
         return await sa.execute(guild, action, member)
     except discord.Forbidden:
-        return ("Discord не дал выполнить: у меня нет нужных прав. Выдай боту «Управление каналами», "
-                "«Управление ролями» и «Управлять сервером», а мою роль подними выше изменяемых.")
+        return (
+            "Discord не дал выполнить: у меня нет нужных прав. Выдай боту «Управление каналами», "
+            "«Управление ролями» и «Управлять сервером», а мою роль подними выше изменяемых."
+        )
     except Exception as e:
         log(f"action error: {e!r}")
         return f"Не получилось: {e}"
@@ -292,21 +278,211 @@ async def execute_batch(channel, guild, member, actions):
     return results
 
 
-def image_cd_ok(user_id):
-    now = time.time()
-    if now - IMAGE_CD.get(user_id, 0) < IMAGE_COOLDOWN:
-        return False
-    IMAGE_CD[user_id] = now
-    return True
+def take_pending(key):
+    item = PENDING.get(key)
+    if not item:
+        return None
+    if time.time() - item["ts"] > PENDING_TTL:
+        PENDING.pop(key, None)
+        return None
+    return item
 
 
-async def send_parts(send, text):
-    for chunk in split_text(text or ""):
-        await send(chunk)
+def server_context(guild):
+    parts = []
+    cats = [c.name for c in guild.categories][:25]
+    if cats:
+        parts.append("Категории: " + ", ".join(cats))
+    text_ch = [f"#{c.name}" for c in guild.text_channels][:45]
+    if text_ch:
+        parts.append("Текстовые каналы: " + ", ".join(text_ch))
+    voice = [c.name for c in guild.voice_channels][:20]
+    if voice:
+        parts.append("Голосовые каналы: " + ", ".join(voice))
+    roles = [r.name for r in reversed(guild.roles) if not r.is_default()][:30]
+    if roles:
+        parts.append("Роли (сверху вниз): " + ", ".join(roles))
+    return "\n".join(parts)[:1600]
+
+
+def ticket_owner_id(channel):
+    topic = getattr(channel, "topic", None) or ""
+    if not topic.startswith("ticket-owner:"):
+        return None
+    try:
+        return int(topic.split(":", 1)[1])
+    except ValueError:
+        return None
+
+
+AUTO_VALUES = ("", "авто", "auto", "рандом", "random", "сам")
+PROFILE_FILE = BASE / "profiles.json"
+FALLBACK_NAMES = ["Люмен", "Астра", "Нова", "Кобальт", "Феникс", "Скай", "Эхо", "Вектор", "Орион", "Нимбус"]
+
+
+def is_auto(value):
+    return (value or "").strip().lower() in AUTO_VALUES
+
+
+def load_profiles():
+    try:
+        if PROFILE_FILE.exists():
+            data = json.loads(PROFILE_FILE.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+    except Exception as e:
+        log(f"profiles read error: {e!r}")
+    return {}
+
+
+def save_profile(user_id, data):
+    try:
+        profiles = load_profiles()
+        profiles[str(user_id)] = data
+        PROFILE_FILE.write_text(json.dumps(profiles, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception as e:
+        log(f"profiles write error: {e!r}")
+
+
+INVENT_THEMES = [
+    "космос и звёзды", "зима и снег", "огонь и искры", "лес и тишина", "ночь и неон",
+    "музыка и ритм", "код и данные", "море и глубина", "драконы", "городские огни",
+]
+
+
+async def invent_name(taken=()):
+    import random
+
+    taken_low = {t.strip().lower() for t in taken if t}
+    for _ in range(3):
+        theme = random.choice(INVENT_THEMES)
+        prompt = (
+            f"Придумай одно короткое имя для Discord-бота на тему «{theme}» "
+            "(2-12 символов, кириллица или латиница, без кавычек, можно одно эмодзи в начале). "
+            "Ответь только именем."
+        )
+        try:
+            async with aiohttp.ClientSession() as session:
+                answer, error = await ask_mistral(
+                    session,
+                    [{"role": "user", "content": prompt}],
+                    system="Ты придумываешь короткие имена. Отвечай одним словом, без пояснений.",
+                )
+        except Exception as e:
+            log(f"name invent failed: {e!r}")
+            break
+        if error or not answer:
+            continue
+        name = _clean_name(answer.splitlines()[0])
+        if 2 <= len(name) <= 32 and name.lower() not in taken_low:
+            return name
+    free = [n for n in FALLBACK_NAMES if n.lower() not in taken_low]
+    return random.choice(free) if free else f"{random.choice(FALLBACK_NAMES)}-{random.randint(10, 99)}"
+
+
+async def invent_avatar(user_id, name):
+    prompt = (f"аватарка для Discord-бота по имени {name}: круглый значок, "
+              "чистые формы, тёмный фон, современный стиль")
+    try:
+        async with aiohttp.ClientSession() as session:
+            data, error = await image_gen.generate(session, API_URL, API_KEY, prompt)
+        if error or not data:
+            log(f"avatar invent failed: {error}")
+            return None
+        target = BASE / "avatars" / f"auto_{user_id}.{image_gen.guess_ext(data)}"
+        target.parent.mkdir(exist_ok=True)
+        target.write_bytes(data)
+        return str(target.relative_to(BASE)).replace("\\", "/")
+    except Exception as e:
+        log(f"avatar invent error: {e!r}")
+        return None
+
+
+async def apply_identity():
+    profiles = load_profiles()
+    uid = str(bot.user.id)
+    saved = profiles.get(uid)
+
+    if saved:
+        log(f"identity from profile: {saved.get('name')}")
+        return
+
+    auto_name = is_auto(BOT_NAME)
+    auto_avatar = is_auto(BOT_AVATAR)
+    if (BOT_AVATAR or "").strip().lower() in ("нет", "без", "none", "no"):
+        auto_avatar = False
+
+    wants_name = not auto_name and bool(BOT_NAME)
+    wants_avatar = not auto_avatar and bool(BOT_AVATAR)
+    if not wants_name and not auto_name and not wants_avatar and not auto_avatar:
+        return
+
+    name = None if auto_name else BOT_NAME
+    avatar = None if auto_avatar else BOT_AVATAR
+
+    if auto_name:
+        taken = {item.get("name", "") for item in profiles.values()}
+        name = await invent_name(taken)
+        log(f"invented name: {name}")
+    if auto_avatar:
+        avatar = await invent_avatar(bot.user.id, name or bot.user.name)
+        log(f"invented avatar: {avatar}")
+
+    applied = {"name": name or bot.user.name, "avatar": avatar or ""}
+    if name and bot.user.name != name:
+        try:
+            await bot.user.edit(username=name)
+        except discord.HTTPException as e:
+            log(f"username update failed: {e}")
+            applied["name"] = bot.user.name
+    if avatar:
+        path = Path(avatar)
+        if not path.is_absolute():
+            path = BASE / path
+        if path.exists():
+            try:
+                await bot.user.edit(avatar=path.read_bytes())
+            except discord.HTTPException as e:
+                log(f"avatar update failed: {e}")
+        else:
+            log(f"avatar not found: {path}")
+    save_profile(uid, applied)
+
+
+async def change_identity(send, channel, name=None, prompt=None):
+    done = []
+    if prompt:
+        async with channel.typing():
+            async with aiohttp.ClientSession() as session:
+                data, error = await image_gen.generate(session, API_URL, API_KEY, prompt)
+        if error:
+            await send(f"Аватарку не сделал: {error[:200]}")
+        else:
+            try:
+                await bot.user.edit(avatar=data)
+                done.append("аватарка")
+            except discord.HTTPException as e:
+                await send(f"Аватарку Discord не принял: {e} (лимит — около 10 смен за 10 минут)")
+    if name:
+        try:
+            await bot.user.edit(username=name)
+            done.append(f"имя «{name}»")
+        except discord.HTTPException as e:
+            await send(f"Имя не сменил: {e}. Discord даёт примерно 2 смены в час.")
+    if done:
+        await send("Готово: " + ", ".join(done))
+    elif not prompt and not name:
+        await send("Не понял, какое имя или аватарку поставить.")
 
 
 async def pipeline(send, text, guild, member, channel, key):
-    """Общая логика: картинка → модель → действия → ответ. send(text, file=None)."""
+    identity = parse_identity(text)
+    if identity:
+        if guild and not can_manage(member):
+            await send("Менять моё имя и аватарку может только тот, у кого есть право «Управление сервером».")
+            return
+        await change_identity(send, channel, *identity)
+        return
+
     if is_draw_request(text):
         if not image_cd_ok(member.id):
             await send("Картинки не чаще раза в 25 секунд — экономлю бесплатные нейроны.")
@@ -320,8 +496,10 @@ async def pipeline(send, text, guild, member, channel, key):
             await send(error[:300])
             return
         try:
-            await send(f"Готово: {prompt[:150]}",
-                       file=discord.File(io.BytesIO(data), filename=f"image.{image_gen.guess_ext(data)}"))
+            await send(
+                f"Готово: {prompt[:150]}",
+                file=discord.File(io.BytesIO(data), filename=f"image.{image_gen.guess_ext(data)}"),
+            )
         except discord.Forbidden:
             await send("Не могу прикрепить файл: боту нужно право «Attach Files».")
         return
@@ -367,50 +545,93 @@ async def pipeline(send, text, guild, member, channel, key):
         PENDING[key] = {"actions": actions, "ts": time.time(), "text": text}
         preview = "\n".join(f"• {sa.describe(a)}" for a in actions[:6])
         more = f"\n…и ещё {len(actions) - 6}" if len(actions) > 6 else ""
-        await send(f"Собираюсь сделать {len(actions)} шт.:\n{preview}{more}\n"
-                   "Часть действий необратима. Напиши «да» или «нет» в течение 2 минут.")
+        await send(
+            f"Собираюсь сделать {len(actions)} шт.:\n{preview}{more}\n"
+            "Часть действий необратима. Напиши «да» или «нет» в течение 2 минут."
+        )
         return
 
     LAST_ACTION[key] = {"text": text, "ts": time.time()}
-    results = await execute_batch(channel, guild, member, actions)
+    identity_actions = [a for a in actions if a.get("action") == "set_identity"]
+    others = [a for a in actions if a.get("action") != "set_identity"]
+    for item in identity_actions:
+        await change_identity(send, channel, item.get("name"), item.get("avatar_prompt"))
+    if not others:
+        return
+    results = await execute_batch(channel, guild, member, others)
     await send_parts(send, "\n".join(results))
 
 
-def take_pending(key):
-    item = PENDING.get(key)
-    if not item:
-        return None
-    if time.time() - item["ts"] > PENDING_TTL:
-        PENDING.pop(key, None)
-        return None
-    return item
-
-
-def server_context(guild):
-    parts = []
-    cats = [c.name for c in guild.categories][:25]
-    if cats:
-        parts.append("Категории: " + ", ".join(cats))
-    text_ch = [f"#{c.name}" for c in guild.text_channels][:45]
-    if text_ch:
-        parts.append("Текстовые каналы: " + ", ".join(text_ch))
-    voice = [c.name for c in guild.voice_channels][:20]
-    if voice:
-        parts.append("Голосовые каналы: " + ", ".join(voice))
-    roles = [r.name for r in reversed(guild.roles) if not r.is_default()][:30]
-    if roles:
-        parts.append("Роли (сверху вниз): " + ", ".join(roles))
-    return "\n".join(parts)[:1600]
-
-
-def ticket_owner_id(channel):
-    topic = getattr(channel, "topic", None) or ""
-    if not topic.startswith("ticket-owner:"):
-        return None
+@bot.event
+async def on_ready():
     try:
-        return int(topic.split(":", 1)[1])
-    except ValueError:
-        return None
+        synced = await bot.tree.sync()
+        log(f"logged in as {bot.user} | commands synced: {len(synced)} | model: {MODEL} | url: {API_URL}")
+    except Exception as e:
+        log(f"sync error: {e}")
+    await apply_identity()
+    await bot.change_presence(activity=discord.CustomActivity(name="/ask — спросить нейросеть"))
+
+
+@bot.tree.command(name="ask", description="Задать вопрос нейросети или задание боту")
+@app_commands.describe(вопрос="Что спросить или сделать")
+async def ask_cmd(interaction: discord.Interaction, вопрос: str):
+    if not cooldown_ok(interaction.user.id):
+        await interaction.response.send_message("Не так быстро, подожди пару секунд.", ephemeral=True)
+        return
+    await interaction.response.defer(thinking=True)
+
+    async def send(text, file=None):
+        await (interaction.followup.send(text, file=file) if file else interaction.followup.send(text))
+
+    key = (interaction.channel_id, interaction.user.id)
+    await pipeline(send, вопрос, interaction.guild, interaction.user, interaction.channel, key)
+
+
+@bot.tree.command(name="reset", description="Очистить историю диалога")
+async def reset_cmd(interaction: discord.Interaction):
+    CONVERSATIONS.pop(interaction.user.id, None)
+    await interaction.response.send_message("История очищена.", ephemeral=True)
+
+
+@bot.tree.command(name="model", description="Показать или сменить модель")
+@app_commands.describe(название="Например @cf/meta/llama-3.3-70b-instruct-fp8-fast")
+async def model_cmd(interaction: discord.Interaction, название: str = None):
+    global MODEL
+    if название:
+        MODEL = название.strip()
+        log(f"model changed to {MODEL} by {interaction.user}")
+        await interaction.response.send_message(f"Модель: `{MODEL}`", ephemeral=True)
+    else:
+        await interaction.response.send_message(f"Сейчас используется `{MODEL}`", ephemeral=True)
+
+
+@bot.tree.command(name="help", description="Что умеет бот")
+async def help_cmd(interaction: discord.Interaction):
+    await interaction.response.send_message(
+        "**Команды**\n"
+        "`/ask вопрос` — спросить нейросеть или дать задание\n"
+        "`/reset` — забыть историю диалога\n"
+        "`/model` — текущая модель, `/model название` — сменить\n"
+        "Можно просто упомянуть меня через @ в сообщении.\n\n"
+        "**Управление сервером** (нужно право «Управление сервером»)\n"
+        "Напиши через @ обычным текстом: «создай роль Модератор с правом удалять сообщения», "
+        "«создай канал объявления», «переименуй канал чат в флудилку», «выдай Васе роль Модератор», "
+        "«поставь тему канала общий и слоумод 10 секунд», «запрети роли Гость писать в новости». "
+        "Можно пачкой: «сделай сервер новогодним». "
+        "Удаление каналов и ролей, права администратора и модерации — только после подтверждения «да».\n\n"
+        "**Тикеты** (доступно всем)\n"
+        "«открой тикет по оплате» — создам приватный канал, который видишь только ты и я. "
+        "«закрой тикет» — удалю его.\n\n"
+        "**Картинки** (доступно всем)\n"
+        "«нарисуй кота в снегу», «сделай логотип для сервера» — пришлю картинку (Flux Schnell, бесплатно).\n\n"
+        "**Моё имя и аватарка**\n"
+        "«поставь себе имя Астра и аватарку лисы» — сменю себе профиль (лимиты Discord: имя ~2 раза в час).\n\n"
+        "**Обучение**\n"
+        "«запомни: не создавай роль без слова создай» — правило попадёт в промпт.\n"
+        "Если я сделал лишнее и ты напишешь «я не просил» — запомню, что на такую фразу действовать нельзя.",
+        ephemeral=True,
+    )
 
 
 @bot.event
@@ -458,8 +679,13 @@ async def on_message(message: discord.Message):
             return
 
         last = LAST_ACTION.get(key)
-        if (last and not pending and not looks_like_command(text)
-                and CORRECTION_RE.search(text) and time.time() - last["ts"] < 600):
+        if (
+            last
+            and not pending
+            and not looks_like_command(text)
+            and CORRECTION_RE.search(text)
+            and time.time() - last["ts"] < 600
+        ):
             if sa.save_lesson(last["text"], None, f"пользователь: {text[:80]}"):
                 await message.reply(
                     f"Понял, запомнил: на «{last['text'][:70]}» больше не трогаю сервер, отвечаю текстом."
@@ -483,7 +709,7 @@ async def on_message(message: discord.Message):
 
 async def main():
     if not TOKEN or not API_KEY:
-        log("Нет DISCORD_TOKEN или MISTRAL_API_KEY в .env — запуск отменён.")
+        log("Нет DISCORD_TOKEN или API_KEY в .env — запуск отменён.")
         return
     async with bot:
         await bot.start(TOKEN)

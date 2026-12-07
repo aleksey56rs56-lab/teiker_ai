@@ -76,7 +76,7 @@ ACTIONS = {
     "create_channel", "delete_channel", "rename_channel", "update_channel",
     "create_role", "update_role", "delete_role",
     "assign_role", "remove_role", "set_channel_permissions", "set_member_permissions",
-    "create_ticket", "close_ticket",
+    "create_ticket", "close_ticket", "set_identity",
 }
 
 DANGEROUS = {"delete_channel", "delete_role", "close_ticket"}
@@ -159,6 +159,8 @@ def validate(action):
         return "Нужны канал и роль (или участник)."
     if name == "set_member_permissions" and not (action.get("channel") and action.get("member")):
         return "Нужны канал и участник."
+    if name == "set_identity" and not (action.get("name") or action.get("avatar_prompt")):
+        return "Нечего менять: нужны имя или описание аватарки."
     return None
 
 
@@ -223,6 +225,13 @@ def describe(action):
         return f"открыть личный тикет{where} — доступ будет только у тебя и у меня"
     if name == "close_ticket":
         return "закрыть текущий тикет"
+    if name == "set_identity":
+        parts = []
+        if action.get("name"):
+            parts.append(f"имя «{action['name']}»")
+        if action.get("avatar_prompt"):
+            parts.append(f"аватарку по описанию «{str(action['avatar_prompt'])[:60]}»")
+        return "сменить себе " + " и ".join(parts)
     return str(name)
 
 
@@ -529,6 +538,7 @@ JSON-действие выдавай ТОЛЬКО если человек пря
 {"action":"set_member_permissions","channel":"название","member":"имя или ник","allow":["права"],"deny":["права"]}
 {"action":"create_ticket","name":"тема тикета","category":"Тикеты","support_role":"роль поддержки"}
 {"action":"close_ticket"}
+{"action":"set_identity","name":"Астра","avatar_prompt":"лиса в огне, круглый значок"}
 
 Права пиши английскими именами discord.py: administrator, manage_guild, manage_channels, manage_roles,
 manage_messages, kick_members, ban_members, view_channel, send_messages, read_message_history,
