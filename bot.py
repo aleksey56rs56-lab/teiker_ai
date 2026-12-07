@@ -34,7 +34,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-owner-qa"
+BUILD = "2026-12-08-selfcmd2"
 
 
 def log(msg):
@@ -1130,6 +1130,196 @@ async def handle_trust(send, text, guild, member):
     return True
 
 
+CUSTOM_FILE = extras.storage_path("custom_commands.json")
+CMD_NAME = r"[a-zA-Zа-яА-ЯёЁ0-9_-]{1,32}"
+
+CMD_CREATE_RE = re.compile(
+    rf"(?:создай|добавь|сделай|заведи)\s+команд\w*\s+/?({CMD_NAME})\s*(.*)$", re.IGNORECASE
+)
+CMD_RENAME_RE = re.compile(
+    rf"(?:переименуй|замени|переделай)\s+/?({CMD_NAME})\s+(?:на|в)\s+/?({CMD_NAME})", re.IGNORECASE
+)
+CMD_DELETE_RE = re.compile(rf"(?:удали|убери)\s+команд\w*\s+/?({CMD_NAME})", re.IGNORECASE)
+CMD_LIST_RE = re.compile(r"(?:какие|список|покажи)\s+команд", re.IGNORECASE)
+CMD_RESTORE_RE = re.compile(rf"(?:верни|восстанови)\s+команд\w*\s+/?({CMD_NAME})", re.IGNORECASE)
+HIDDEN_COMMANDS = {}
+
+
+def load_custom():
+    data = extras.load_json(CUSTOM_FILE, {})
+    data.setdefault("commands", [])
+    data.setdefault("hidden", [])
+    return data
+
+
+def save_custom(data):
+    extras.save_json(CUSTOM_FILE, data)
+
+
+def find_custom(name):
+    for item in load_custom()["commands"]:
+        if item.get("name", "").lower() == name.lower():
+            return item
+    return None
+
+
+def make_custom_callback(name):
+    async def callback(interaction: discord.Interaction):
+        entry = find_custom(name)
+        if not entry:
+            await interaction.response.send_message("Команда больше не настроена.", ephemeral=True)
+            return
+        if entry.get("type") == "ask":
+            await interaction.response.defer(thinking=True)
+
+            async def send(text=None, file=None, embed=None):
+                await interaction.followup.send(content=text, file=file, embed=embed)
+
+            key = (interaction.channel_id, interaction.user.id)
+            await pipeline(send, entry.get("body") or "привет", interaction.guild,
+                           interaction.user, interaction.channel, key)
+            return
+        await interaction.response.send_message(entry.get("body") or "…")
+
+    return callback
+
+
+def register_custom(entry):
+    name = entry.get("name")
+    if not name:
+        return False
+    try:
+        command = app_commands.Command(
+            name=name,
+            description=(entry.get("description") or "Пользовательская команда")[:100],
+            callback=make_custom_callback(name),
+        )
+        bot.tree.add_command(command)
+        return True
+    except Exception as e:
+        log(f"custom command {name} failed: {e!r}")
+        return False
+
+
+def apply_custom_commands():
+    data = load_custom()
+    for hidden in data.get("hidden", []):
+        removed = bot.tree.remove_command(hidden)
+        if removed:
+            HIDDEN_COMMANDS[hidden] = removed
+    for entry in data.get("commands", []):
+        register_custom(entry)
+
+
+async def sync_commands(guild=None):
+    try:
+        if guild:
+            await bot.tree.sync(guild=guild)
+        else:
+            await bot.tree.sync()
+        log("commands synced after change")
+    except Exception as e:
+        log(f"sync failed: {e!r}")
+
+
+async def handle_custom_commands(send, text, guild, member):
+    create = CMD_CREATE_RE.search(text)
+    rename = CMD_RENAME_RE.search(text)
+    delete = CMD_DELETE_RE.search(text)
+    want_list = bool(CMD_LIST_RE.search(text))
+    restore = CMD_RESTORE_RE.search(text)
+
+    if not (create or rename or delete or want_list or restore):
+        return False
+    if not can_control(member, guild):
+        await send("Менять команды может только администратор или доверенный.")
+        return True
+
+    data = load_custom()
+    commands = data["commands"]
+
+    if create:
+        name = create.group(1)
+        body = (create.group(2) or "").strip(" :—-")
+        if find_custom(name) or bot.tree.get_command(name):
+            await send(f"Команда /{name} уже есть.")
+            return True
+        lower = body.lower()
+        kind = "ask" if ("как /ask" in lower or "как ask" in lower or lower in ("вопрос", "как вопрос")) else "text"
+        if kind == "ask":
+            body = ""
+        commands.append({
+            "name": name,
+            "description": (f"Спросить бота" if kind == "ask" else body[:80] or "Пользовательская команда"),
+            "body": body,
+            "type": kind,
+        })
+        register_custom(commands[-1])
+        save_custom(data)
+        await sync_commands(guild)
+        await send(f"Готово: команда /{name} создана.")
+        return True
+
+    if rename:
+        old, new = rename.group(1), rename.group(2)
+        entry = find_custom(old)
+        if entry:
+            entry["name"] = new
+            if old.lower() != new.lower():
+                bot.tree.remove_command(old)
+                register_custom(entry)
+            save_custom(data)
+            await sync_commands(guild)
+            await send(f"Готово: /{old} теперь /{new}.")
+            return True
+        if old.lower() == "ask":
+            if find_custom(new):
+                await send(f"Команда /{new} уже есть.")
+                return True
+            commands.append({"name": new, "description": "Спросить бота", "body": "", "type": "ask"})
+            if "ask" not in data["hidden"]:
+                data["hidden"].append("ask")
+            bot.tree.remove_command("ask")
+            register_custom(commands[-1])
+            save_custom(data)
+            await sync_commands(guild)
+            await send(f"Готово: /ask скрыт, вместо него /{new}.")
+            return True
+        await send(f"Не нашёл команду /{old}.")
+        return True
+
+    if delete:
+        name = delete.group(1)
+        before = len(commands)
+        data["commands"] = [c for c in commands if c.get("name", "").lower() != name.lower()]
+        bot.tree.remove_command(name)
+        save_custom(data)
+        await sync_commands(guild)
+        if len(data["commands"]) < before:
+            await send(f"Готово: команда /{name} удалена.")
+        else:
+            await send(f"Своей команды /{name} нет (встроенные так не удаляются).")
+        return True
+
+    if restore:
+        name = restore.group(1)
+        if name in data.get("hidden", []):
+            data["hidden"].remove(name)
+            save_custom(data)
+            saved = HIDDEN_COMMANDS.pop(name, None)
+            if saved is not None:
+                bot.tree.add_command(saved)
+            await sync_commands(guild)
+            await send(f"Готово: команда /{name} возвращена.")
+        else:
+            await send(f"Команда /{name} не скрыта.")
+        return True
+
+    names = [f"/{c['name']}" for c in commands] + [f"/{h} (скрыта)" for h in data.get("hidden", [])]
+    await send("Мои команды: " + (" , ".join(names) if names else "только встроенные"))
+    return True
+
+
 async def check_reminders():
     items = extras.load_reminders()
     keep = []
@@ -1260,6 +1450,9 @@ async def pipeline(send, text, guild, member, channel, key, source=None):
         await send(OWNER_ANSWER)
         return
 
+    if await handle_custom_commands(send, text, guild, member):
+        return
+
     if TRANSLATE_RE.search(text):
         await handle_translate(send, text)
         return
@@ -1381,6 +1574,10 @@ async def pipeline(send, text, guild, member, channel, key, source=None):
 @bot.event
 async def on_ready():
     log(f"storage: {extras.DATA_DIR}")
+    try:
+        apply_custom_commands()
+    except Exception as e:
+        log(f"custom commands error: {e!r}")
     try:
         synced = await bot.tree.sync()
         log(f"build {BUILD} | logged in as {bot.user} | commands synced: {len(synced)} | model: {MODEL} | url: {API_URL}")
@@ -1506,6 +1703,11 @@ async def help_cmd(interaction: discord.Interaction):
         "По умолчанию: владелец бота (я) и администраторы сервера. Владелец сервера сам по себе прав не даёт.\n"
         "Только владелец бота может выдать право: «разреши управлять @Вася», забрать: «запрети управлять @Вася», "
         "посмотреть: «кто может управлять».\n\n"
+        "**Свои команды** (админ или доверенный)\n"
+        "«создай команду /правила Будь вежлив» — новая команда с текстом;\n"
+        "«создай команду /воп как /ask» — команда-вопрос к нейросети;\n"
+        "«переименуй /ask в /воп» — скроет /ask и сделает /воп;\n"
+        "«какие команды» — список, «удали команду /правила», «верни команду /ask».\n\n"
         "**Обучение**\n"
         "«запомни: не создавай роль без слова создай» — правило попадёт в промпт.\n"
         "Если я сделал лишнее и ты напишешь «я не просил» — запомню, что на такую фразу действовать нельзя.",
