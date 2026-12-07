@@ -96,14 +96,26 @@ DRAW_VERB_RE = re.compile(
 DRAW_OBJECT_RE = re.compile(r"(картинк|изображени|пикчу|рисунок|иллюстрац)", re.IGNORECASE)
 DRAW_STRONG_RE = re.compile(r"(логотип|лого\b|аватарк|баннер|обои|постер|наклейк|обложк|арт\b|арт-)", re.IGNORECASE)
 SERVER_WORD_RE = re.compile(r"(канал|роль|категор|сервер)", re.IGNORECASE)
+BOT_CREATE_RE = re.compile(
+    r"(?:созда|сдела|запусти|подними|добав|нужен|хочу)\w*\s+(?:мне\s+)?(?:ещ[её]\s+|нов\w+\s+)*бот\w*",
+    re.IGNORECASE,
+)
+
+
+def is_bot_creation_request(text):
+    text = text or ""
+    if not BOT_CREATE_RE.search(text):
+        return False
+    if re.search(r"(роль\s+бота|бота\s+роль|канал\s+бота)", text, re.IGNORECASE):
+        return False
+    return True
 DRAW_CLEAN_RE = re.compile(
     r"^(?:\s*(?:нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|нарисуем|"
     r"сделай|сделайте|создай|создайте|пожалуйста|мне|нужен|нужна|нужно|хочу|давай)\b[\s,:.!—-]*)+",
     re.IGNORECASE,
 )
 
-IDENTITY_NAME_RE = re.compile(
-    r"(?:смени|поменяй|измени|поставь|обнови)\s+(?:себе\s+)?(?:имя|ник)\s*(?:на|—|-|:)?\s*[«\"']?([^»\"'\n,;.!?]+)",
+IDENTITY_NAME_RE = re.compile(    r"(?:смени|поменяй|измени|поставь|обнови)\s+(?:себе\s+)?(?:имя|ник)\s*(?:на|—|-|:)?\s*[«\"']?([^»\"'\n,;.!?]+)",
     re.IGNORECASE,
 )
 IDENTITY_ALT_NAME_RE = re.compile(
@@ -315,7 +327,7 @@ def ticket_owner_id(channel):
         return None
 
 
-AUTO_VALUES = ("", "авто", "auto", "рандом", "random", "сам")
+AUTO_VALUES = ("авто", "auto", "рандом", "random", "сам")
 PROFILE_FILE = BASE / "profiles.json"
 FALLBACK_NAMES = ["Люмен", "Астра", "Нова", "Кобальт", "Феникс", "Скай", "Эхо", "Вектор", "Орион", "Нимбус"]
 
@@ -475,6 +487,19 @@ async def change_identity(send, channel, name=None, prompt=None):
 
 
 async def pipeline(send, text, guild, member, channel, key):
+    if is_bot_creation_request(text):
+        await send(
+            "Discord не даёт создавать ботов через API — приложение и токен только вручную.\n"
+            "Как это делается:\n"
+            "1. discord.com/developers/applications → New Application.\n"
+            "2. Слева Bot → Reset Token → Copy. Там же включи Message Content и Server Members Intent.\n"
+            "3. Пригласи его на сервер через OAuth2 → URL Generator (scopes bot + applications.commands).\n"
+            "4. Впиши строку в bots.txt: `| токен | |` — имя и аватарку он придумает сам.\n"
+            "5. Запусти multibot.bat — новый бот поднимется вместе с остальными.\n"
+            "Создать его за тебя я не могу: токен выдаёт только портал. Как будешь с токеном — помогу настроить."
+        )
+        return
+
     identity = parse_identity(text)
     if identity:
         if guild and not can_manage(member):
@@ -707,7 +732,36 @@ async def on_message(message: discord.Message):
     await bot.process_commands(message)
 
 
+def should_supervise():
+    if os.environ.get("MULTIBOT_CHILD"):
+        return False
+    if os.environ.get("MULTIBOT") == "0":
+        return False
+    try:
+        cfg = BASE / "bots.txt"
+        if not cfg.exists():
+            return False
+        for raw in cfg.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            parts = [p.strip() for p in line.split("|")]
+            if len(parts) > 1 and parts[1]:
+                return True
+            if len(parts) == 1 and parts[0]:
+                return True
+    except Exception as e:
+        log(f"bots.txt read error: {e!r}")
+    return False
+
+
 async def main():
+    if should_supervise():
+        log("найден bots.txt — запускаю несколько ботов через лаунчер")
+        import multibot
+
+        await asyncio.get_running_loop().run_in_executor(None, multibot.main)
+        return
     if not TOKEN or not API_KEY:
         log("Нет DISCORD_TOKEN или API_KEY в .env — запуск отменён.")
         return
