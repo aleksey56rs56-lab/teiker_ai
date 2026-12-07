@@ -13,6 +13,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+import cards
 import extras
 import image_gen
 import open_meteo
@@ -594,6 +595,20 @@ CURRENCY_CODES = {
 }
 
 
+def weather_colour(temp):
+    if temp is None:
+        return 0x6366F1
+    if temp <= -10:
+        return 0x60A5FA
+    if temp <= 0:
+        return 0x818CFF
+    if temp <= 15:
+        return 0x34D399
+    if temp <= 25:
+        return 0xFACC15
+    return 0xF87171
+
+
 async def handle_stats(send, guild):
     if not guild:
         return False
@@ -608,14 +623,25 @@ async def handle_stats(send, guild):
         created = guild.created_at.strftime("%d.%m.%Y")
     except Exception:
         created = "—"
-    await send(
-        f"**{guild.name}**\n"
-        f"Участники: {humans} (ботов: {bots}), всего {guild.member_count}\n"
-        f"Каналы: {text_ch} текстовых, {voice} голосовых, {cats} категорий\n"
-        f"Роли: {roles}\n"
-        f"Владелец: {owner.mention if owner else '—'}\n"
-        f"Создан: {created}"
-    )
+
+    embed = discord.Embed(title=f"Статистика — {guild.name}", colour=0x818CF8)
+    embed.add_field(name="Участники", value=f"{humans} (ботов {bots}) из {guild.member_count}", inline=True)
+    embed.add_field(name="Каналы", value=f"{text_ch} текстовых, {voice} голосовых", inline=True)
+    embed.add_field(name="Категории", value=str(cats), inline=True)
+    embed.add_field(name="Роли", value=str(roles), inline=True)
+    embed.add_field(name="Владелец", value=owner.mention if owner else "—", inline=True)
+    embed.add_field(name="Создан", value=created, inline=True)
+
+    try:
+        png = cards.stats_card({
+            "name": guild.name, "created": created, "humans": humans, "bots": bots,
+            "text": text_ch, "voice": voice, "roles": roles, "cats": cats,
+        })
+        embed.set_image(url="attachment://stats.png")
+        await send(file=discord.File(io.BytesIO(png), "stats.png"), embed=embed)
+    except Exception as e:
+        log(f"stats card failed: {e!r}")
+        await send(embed=embed)
     return True
 
 
@@ -625,7 +651,14 @@ async def handle_currency(send, text):
     wanted = list(dict.fromkeys(wanted)) or ["USD", "EUR", "CNY"]
     async with aiohttp.ClientSession() as session:
         report, error = await extras.cbr_rates(session, wanted)
-    await send(error or report)
+    if error:
+        await send(error)
+        return True
+    embed = discord.Embed(title="Курсы ЦБ РФ", colour=0x34D399)
+    for line in report.splitlines()[1:]:
+        name, _, value = line.partition(" — ")
+        embed.add_field(name=name, value=value or "—", inline=True)
+    await send(embed=embed)
     return True
 
 
@@ -1026,11 +1059,23 @@ async def pipeline(send, text, guild, member, channel, key):
             return
         async with channel.typing():
             async with aiohttp.ClientSession() as session:
-                report, error = await open_meteo.current_weather(session, city)
+                data, error = await open_meteo.weather_data(session, city)
         if error:
             await send(error)
-        else:
-            await send_parts(send, report)
+            return
+        where = data["city"] + (f", {data['country']}" if data.get("country") else "")
+        embed = discord.Embed(
+            title=f"Погода — {where}",
+            description=open_meteo.format_weather(data),
+            colour=weather_colour(data.get("temp")),
+        )
+        try:
+            png = cards.weather_card(data)
+            embed.set_image(url="attachment://weather.png")
+            await send(file=discord.File(io.BytesIO(png), "weather.png"), embed=embed)
+        except Exception as e:
+            log(f"weather card failed: {e!r}")
+            await send_parts(send, open_meteo.format_weather(data))
         return
 
 
@@ -1156,8 +1201,8 @@ async def ask_cmd(interaction: discord.Interaction, вопрос: str):
     await interaction.response.defer(thinking=True)
     log(f"/ask от {interaction.user} в {interaction.guild}: {вопрос[:80]}")
 
-    async def send(text, file=None):
-        await (interaction.followup.send(text, file=file) if file else interaction.followup.send(text))
+    async def send(text=None, file=None, embed=None):
+        await interaction.followup.send(content=text, file=file, embed=embed)
 
     key = (interaction.channel_id, interaction.user.id)
     try:
@@ -1299,8 +1344,8 @@ async def on_message(message: discord.Message):
             await message.reply("Не так быстро, подожди пару секунд.")
             return
 
-        async def send(text, file=None):
-            await (message.reply(text, file=file) if file else message.reply(text))
+        async def send(text=None, file=None, embed=None):
+            await message.reply(content=text, file=file, embed=embed)
 
         try:
             if await handle_document(send, message.channel, message):
