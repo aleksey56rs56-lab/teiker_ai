@@ -6,8 +6,14 @@
 
 import json
 import re
+import time
+from pathlib import Path
 
 import discord
+
+BASE = Path(__file__).resolve().parent
+LEARN_FILE = BASE / "learned.json"
+RULES_FILE = BASE / "rules.txt"
 
 CHANNEL_TYPES = {"text": discord.ChannelType.text, "voice": discord.ChannelType.voice,
                  "category": discord.ChannelType.category, "форум": discord.ChannelType.forum,
@@ -77,7 +83,9 @@ DANGEROUS = {"delete_channel", "delete_role", "close_ticket"}
 
 
 def _norm(text):
-    return re.sub(r"\s+", " ", str(text or "")).strip().lower().strip("#").strip()
+    value = re.sub(r"<@[!&]?\d+>", " ", str(text or ""))
+    value = re.sub(r"\s+", " ", value).strip().lower()
+    return value.strip("#@*`'\" ").strip()
 
 
 def parse_permissions(items):
@@ -382,8 +390,20 @@ async def execute(guild, action, author):
 
 
 AGENT_PROMPT = """Ты управляешь Discord-сервером по просьбе владельца.
-Если пользователь просит что-то сделать на сервере (создать/удалить/переименовать канал или роль,
-изменить права, выдать роль), ответь ТОЛЬКО одним JSON-объектом, без текста и без пояснений.
+JSON-действие выдавай ТОЛЬКО если человек прямо, повелительно просит что-то изменить на сервере.
+Если это вопрос, шутка, ругань, жалоба, разговор о боте или о том, что он сделал раньше —
+отвечай обычным текстом, БЕЗ JSON.
+
+Примеры, где JSON НЕ нужен (отвечай текстом):
+- «да нахуй ты роли создаешь» → «Понял, больше ничего не трогаю без просьбы.»
+- «я не просил такое делать» → «Виноват, остановился. Скажешь — откачу.»
+- «что такое тикет?» → обычное объяснение.
+- «привет» → обычное приветствие.
+
+Примеры, где нужен JSON:
+- «создай роль Модератор с правом удалять сообщения» → {"action":"create_role",...}
+- «открой тикет по оплате» → {"action":"create_ticket",...}
+- «удали канал тест» → {"action":"delete_channel","name":"тест"}
 
 Доступные действия и поля:
 {"action":"create_channel","name":"название","type":"text|voice|category","category":"существующая категория"}
@@ -422,3 +442,96 @@ def strip_action(text, action):
     cleaned = re.sub(r"```(?:json)?\s*\{.*?\}\s*```", "", text, flags=re.DOTALL)
     cleaned = re.sub(r"\{[^{}]*\"action\"[^{}]*\}", "", cleaned, flags=re.DOTALL)
     return cleaned.strip()
+
+DEFAULT_RULES = """# Правила для бота. Одна строка — одно правило, они уходят в промпт как есть.
+# Примеры:
+# Не создавай роль, если человек прямо не сказал «создай роль».
+# Перед удалением канала всегда спрашивай.
+"""
+
+
+def load_rules():
+    try:
+        if not RULES_FILE.exists():
+            RULES_FILE.write_text(DEFAULT_RULES, encoding="utf-8")
+        lines = [line.strip() for line in RULES_FILE.read_text(encoding="utf-8").splitlines()]
+        return "\n".join(line for line in lines if line and not line.startswith("#"))
+    except Exception:
+        return ""
+
+
+def add_rule(text):
+    try:
+        line = re.sub(r"\s+", " ", str(text)).strip()
+        if not line:
+            return False
+        current = RULES_FILE.read_text(encoding="utf-8") if RULES_FILE.exists() else DEFAULT_RULES
+        RULES_FILE.write_text(current.rstrip() + "\n" + line + "\n", encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
+def load_lessons():
+    try:
+        if not LEARN_FILE.exists():
+            return []
+        data = json.loads(LEARN_FILE.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def save_lesson(text, action, note=""):
+    try:
+        lessons = load_lessons()
+        item = {
+            "text": re.sub(r"\s+", " ", str(text)).strip()[:300],
+            "action": action,
+            "note": str(note)[:200],
+            "ts": int(time.time()),
+        }
+        if any((l.get("text") or "").lower() == item["text"].lower() for l in lessons):
+            return False
+        lessons.append(item)
+        LEARN_FILE.write_text(json.dumps(lessons[-200:], ensure_ascii=False, indent=1), encoding="utf-8")
+        return True
+    except Exception:
+        return False
+
+
+def _tokens(text):
+    return {w for w in re.findall(r"[\wа-яё]{4,}", (text or "").lower())}
+
+
+def select_lessons(text, limit=6):
+    lessons = load_lessons()
+    if not lessons:
+        return []
+    words = _tokens(text)
+    scored = []
+    for item in lessons:
+        score = len(words & _tokens(item.get("text", "")))
+        scored.append((score, item))
+    scored.sort(key=lambda pair: (pair[0], pair[1].get("ts", 0)), reverse=True)
+    picked = [item for score, item in scored if score > 0][:limit]
+    if not picked:
+        picked = [item for _, item in scored[:limit]]
+    return picked
+
+
+def build_prompt(user_text="", max_chars=7000):
+    parts = [AGENT_PROMPT]
+    rules = load_rules()
+    if rules:
+        parts.append("Правила от владельца (соблюдай строго):\n" + rules)
+    lessons = select_lessons(user_text)
+    if lessons:
+        lines = ["Чему тебя уже научили на этом сервере (важнее общих правил):"]
+        for item in lessons:
+            answer = json.dumps(item["action"], ensure_ascii=False) if item.get("action") else "обычный текст, без JSON"
+            note = f" — {item['note']}" if item.get("note") else ""
+            lines.append(f"- «{item['text']}» → {answer}{note}")
+        parts.append("\n".join(lines))
+    prompt = "\n\n".join(parts)
+    return prompt[:max_chars]
