@@ -13,7 +13,10 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-import cards
+try:
+    import cards
+except Exception:  # pillow may be missing on host
+    cards = None
 import extras
 import image_gen
 import open_meteo
@@ -31,7 +34,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-07-weather2"
+BUILD = "2026-12-07-embeds"
 
 
 def log(msg):
@@ -632,6 +635,9 @@ async def handle_stats(send, guild):
     embed.add_field(name="Владелец", value=owner.mention if owner else "—", inline=True)
     embed.add_field(name="Создан", value=created, inline=True)
 
+    if cards is None:
+        await send(embed=embed)
+        return True
     try:
         png = cards.stats_card({
             "name": guild.name, "created": created, "humans": humans, "bots": bots,
@@ -720,302 +726,40 @@ async def handle_poll(send, channel, text):
     return True
 
 
+async def check_reminders():
+    items = extras.load_reminders()
+    keep = []
+    changed = False
+    for item in items:
+        if item.get("done"):
+            changed = True
+            continue
+        if item.get("due", 0) > time.time():
+            keep.append(item)
+            continue
+        changed = True
+        channel = bot.get_channel(int(item.get("channel", 0)))
+        if channel:
+            try:
+                await channel.send(f"<@{item.get('user')}>, напоминаю: {item.get('text')}")
+                log(f"reminder fired: {str(item.get('text'))[:60]}")
+            except Exception as e:
+                log(f"reminder send failed: {e!r}")
+        else:
+            log(f"reminder channel not found: {item.get('channel')}")
+    if changed:
+        extras.save_reminders(keep)
+
+
 async def reminder_loop():
     await bot.wait_until_ready()
+    log("reminder loop started")
     while not bot.is_closed():
         await asyncio.sleep(20)
         try:
-            items = extras.load_reminders()
-            keep = []
-            changed = False
-            for item in items:
-                if item.get("done"):
-                    changed = True
-                    continue
-                if item.get("due", 0) > time.time():
-                    keep.append(item)
-                    continue
-                changed = True
-                channel = bot.get_channel(int(item.get("channel", 0)))
-                if channel:
-                    try:
-                        await channel.send(f"<@{item.get('user')}>, напоминаю: {item.get('text')}")
-                    except Exception as e:
-                        log(f"reminder send failed: {e!r}")
-            if changed:
-                extras.save_reminders(keep)
+            await check_reminders()
         except Exception as e:
             log(f"reminder loop error: {e!r}")
-
-
-
-TRANSLATE_RE = re.compile(r"\bпереведи", re.IGNORECASE)
-GIVEAWAY_RE = re.compile(r"\bрозыгрыш", re.IGNORECASE)
-AUTOPOST_RE = re.compile(r"\b(пости|публикуй|автопост)", re.IGNORECASE)
-ANTISPAM = os.environ.get("ANTISPAM", "1").strip() not in ("0", "false", "нет", "no")
-SPAM_STATE = defaultdict(lambda: deque(maxlen=12))
-SPAM_WARNED = {}
-DOC_EXTS = (".pdf", ".docx", ".txt", ".md", ".csv")
-
-LANG_NAMES = {
-    "англ": "английский", "английск": "английский", "нем": "немецкий", "фран": "французский",
-    "испан": "испанский", "итальян": "итальянский", "китай": "китайский", "япон": "японский",
-    "корей": "корейский", "поль": "польский", "турец": "турецкий", "украин": "украинский",
-    "рус": "русский", "казах": "казахский", "араб": "арабский",
-}
-
-
-async def handle_translate(send, text):
-    body = re.sub(r"^.*?переведи\w*\s*", "", text, flags=re.IGNORECASE).strip()
-    lang = "русский"
-    match = re.search(r"\bна\s+([а-яё]+)", body, re.IGNORECASE)
-    if match:
-        word = match.group(1).lower()
-        for key, name in LANG_NAMES.items():
-            if word.startswith(key):
-                lang = name
-                break
-        body = body[match.end():].strip(" :,—-")
-    body = body.lstrip(":,—- ").strip()
-    if not body:
-        await send("Что перевести? Напиши: «переведи на английский: текст».")
-        return True
-    async with aiohttp.ClientSession() as session:
-        answer, error = await ask_mistral(
-            session,
-            [{"role": "user", "content": f"Переведи на {lang}. Верни только перевод:\n\n{body[:3000]}"}],
-            system="Ты профессиональный переводчик. Переводи точно, без пояснений.",
-        )
-    await send(error or answer)
-    return True
-
-
-async def handle_document(send, channel, message):
-    attachment = None
-    for item in message.attachments:
-        if item.filename.lower().endswith(DOC_EXTS):
-            attachment = item
-            break
-    if not attachment:
-        return False
-    if attachment.size > 8 * 1024 * 1024:
-        await send("Файл больше 8 МБ — не осилю.")
-        return True
-    raw = await attachment.read()
-    text, error = extras.read_document(raw, attachment.filename)
-    if error:
-        await send(error)
-        return True
-    async with channel.typing():
-        async with aiohttp.ClientSession() as session:
-            if len(text) < 1200:
-                await send(f"**{attachment.filename}**\n{text}")
-                return True
-            answer, err = await ask_mistral(
-                session,
-                [{"role": "user", "content": f"Документ «{attachment.filename}»:\n\n{text}\n\n"
-                                             "Сделай краткое содержание на русском, 5-10 пунктов."}],
-                system="Ты кратко и точно пересказываешь документы. Не выдумывай.",
-            )
-    await send(err if err else f"**{attachment.filename}**\n" + extras.format_discord(answer))
-    return True
-
-
-async def handle_giveaway(send, channel, text, member):
-    if not can_manage(member):
-        await send("Розыгрыши может запускать только тот, у кого есть «Управление сервером».")
-        return True
-    delay = extras.parse_delay(text) or 1800
-    prize = re.sub(r"^.*?розыгрыш\w*\s*", "", text, flags=re.IGNORECASE)
-    prize = re.sub(r"\s*на\s*\d+\s*[\wа-яё]+.*$", "", prize, flags=re.IGNORECASE).strip(" :,—-")
-    prize = prize or "приз"
-    until = time.time() + delay
-    message = await channel.send(
-        f"Розыгрыш: **{prize}**\n"
-        f"Длится {extras.human_delay(delay)}. Жми 🎉, чтобы участвовать.\n"
-        f"Итоги: <t:{int(until)}:R>"
-    )
-    await message.add_reaction("🎉")
-    items = extras.load_list(extras.GIVEAWAY_FILE)
-    items.append({
-        "channel": channel.id,
-        "message": message.id,
-        "ends": until,
-        "prize": prize,
-        "host": member.id,
-    })
-    extras.save_list(extras.GIVEAWAY_FILE, items)
-    return True
-
-
-async def handle_autopost(send, guild, text, member):
-    if not can_manage(member):
-        await send("Автопостинг может настроить только тот, у кого есть «Управление сервером».")
-        return True
-    if not guild:
-        return True
-    channel = None
-    match = re.search(r"(?:в\s+канал\s+|в\s+)(#?[\w\-а-яё]+)", text, re.IGNORECASE)
-    if match:
-        name = match.group(1).lstrip("#").lower()
-        for item in guild.text_channels:
-            if item.name.lower() == name:
-                channel = item
-                break
-    if not channel:
-        await send("Укажи канал: «пости каждые 30 минут в канал анонсы текст…».")
-        return True
-    interval = None
-    daily = None
-    every = re.search(r"кажд\w*\s+(\d+)\s*(мин|час|сек|дн)", text, re.IGNORECASE)
-    if every:
-        value = int(every.group(1))
-        unit = every.group(2).lower()
-        factor = 60 if unit.startswith("мин") else 3600 if unit.startswith("час") else 1 if unit.startswith("сек") else 86400
-        interval = max(60, value * factor)
-    else:
-        clock = re.search(r"кажд\w*\s+день\s+в\s+(\d{1,2}):(\d{2})", text, re.IGNORECASE)
-        if clock:
-            daily = f"{int(clock.group(1)):02d}:{clock.group(2)}"
-    if not interval and not daily:
-        await send("Не понял расписание. Примеры: «пости каждые 30 минут в канал анонсы привет» "
-                   "или «пости каждый день в 09:00 в канал анонсы доброе утро».")
-        return True
-    body = text
-    if match:
-        body = text[match.end():]
-    body = re.sub(r"^\s*[:,—-]\s*", "", body).strip()
-    if not body:
-        await send("Что постить? Добавь текст после названия канала.")
-        return True
-    items = extras.load_list(extras.AUTOPOST_FILE)
-    items.append({
-        "channel": channel.id,
-        "text": body[:1500],
-        "interval": interval,
-        "daily": daily,
-        "next": time.time() + (interval if interval else 60),
-        "host": member.id,
-    })
-    extras.save_list(extras.AUTOPOST_FILE, items)
-    await send(f"Готово: буду постить в {channel.mention} " +
-               (f"каждые {extras.human_delay(interval)}" if interval else f"ежедневно в {daily}") + ".")
-    return True
-
-
-async def spam_check(message):
-    if not ANTISPAM or not message.guild:
-        return False
-    content = (message.content or "").strip()
-    if not content:
-        return False
-    now = time.time()
-    state = SPAM_STATE[message.author.id]
-    state.append((now, content))
-
-    mentions = len(message.mentions)
-    invites = len(re.findall(r"discord\.gg/|discord\.com/invite/", content, re.IGNORECASE))
-    letters = [c for c in content if c.isalpha()]
-    caps = sum(1 for c in letters if c.isupper())
-    caps_ratio = caps / len(letters) if letters else 0
-    same = sum(1 for ts, text in state if text == content and now - ts < 15)
-
-    reason = None
-    if mentions > 5:
-        reason = "много упоминаний"
-    elif invites >= 1 and len(state) >= 2:
-        invites_recent = sum(len(re.findall(r"discord\.gg/", t, re.IGNORECASE)) for ts, t in state if now - ts < 30)
-        if invites_recent >= 3:
-            reason = "спам приглашениями"
-    elif same >= 4:
-        reason = "повторяющиеся сообщения"
-    elif len(letters) > 30 and caps_ratio > 0.7:
-        reason = "капс"
-    if not reason:
-        return False
-
-    try:
-        await message.delete()
-    except Exception:
-        pass
-    last_warn = SPAM_WARNED.get(message.author.id, 0)
-    if now - last_warn > 60:
-        SPAM_WARNED[message.author.id] = now
-        try:
-            await message.channel.send(f"{message.author.mention}, не спамь ({reason}).", delete_after=10)
-        except Exception:
-            pass
-    log(f"antispam: {message.author} — {reason}")
-    return True
-
-
-async def giveaway_loop():
-    await bot.wait_until_ready()
-    while not bot.is_closed():
-        await asyncio.sleep(20)
-        try:
-            items = extras.load_list(extras.GIVEAWAY_FILE)
-            keep = []
-            for item in items:
-                if item.get("ends", 0) > time.time():
-                    keep.append(item)
-                    continue
-                channel = bot.get_channel(int(item.get("channel", 0)))
-                if not channel:
-                    continue
-                try:
-                    message = await channel.fetch_message(int(item.get("message", 0)))
-                    reacted = set()
-                    for reaction in message.reactions:
-                        if str(reaction.emoji) != "🎉":
-                            continue
-                        async for user in reaction.users():
-                            if not user.bot:
-                                reacted.add(user)
-                    if reacted:
-                        winner = random.choice(list(reacted))
-                        await channel.send(f"Розыгрыш «{item.get('prize')}» окончен. Победитель: {winner.mention}")
-                    else:
-                        await channel.send(f"Розыгрыш «{item.get('prize')}» окончен, но никто не участвовал.")
-                except Exception as e:
-                    log(f"giveaway error: {e!r}")
-            extras.save_list(extras.GIVEAWAY_FILE, keep)
-        except Exception as e:
-            log(f"giveaway loop error: {e!r}")
-
-
-async def autopost_loop():
-    await bot.wait_until_ready()
-    while not bot.is_closed():
-        await asyncio.sleep(30)
-        try:
-            items = extras.load_list(extras.AUTOPOST_FILE)
-            changed = False
-            for item in items:
-                if item.get("next", 0) > time.time():
-                    continue
-                channel = bot.get_channel(int(item.get("channel", 0)))
-                if channel:
-                    try:
-                        await channel.send(item.get("text", "")[:1900])
-                    except Exception as e:
-                        log(f"autopost send failed: {e!r}")
-                if item.get("interval"):
-                    item["next"] = time.time() + int(item["interval"])
-                elif item.get("daily"):
-                    hour, minute = [int(x) for x in str(item["daily"]).split(":")]
-                    now = time.localtime()
-                    target = time.mktime((now.tm_year, now.tm_mon, now.tm_mday, hour, minute, 0, 0, 0, -1))
-                    if target <= time.time():
-                        target += 86400
-                    item["next"] = target
-                else:
-                    item["next"] = time.time() + 3600
-                changed = True
-            if changed:
-                extras.save_list(extras.AUTOPOST_FILE, items)
-        except Exception as e:
-            log(f"autopost loop error: {e!r}")
 
 
 async def pipeline(send, text, guild, member, channel, key):
@@ -1069,13 +813,16 @@ async def pipeline(send, text, guild, member, channel, key):
             description=open_meteo.format_weather(data),
             colour=weather_colour(data.get("temp")),
         )
+        if cards is None:
+            await send(embed=embed)
+            return
         try:
             png = cards.weather_card(data)
             embed.set_image(url="attachment://weather.png")
             await send(file=discord.File(io.BytesIO(png), "weather.png"), embed=embed)
         except Exception as e:
             log(f"weather card failed: {e!r}")
-            await send_parts(send, open_meteo.format_weather(data))
+            await send(embed=embed)
         return
 
 
@@ -1183,10 +930,6 @@ async def on_ready():
     except Exception as e:
         log(f"sync error: {e}")
     await apply_identity()
-    if not getattr(bot, "reminder_task", None):
-        bot.reminder_task = asyncio.create_task(reminder_loop())
-        bot.giveaway_task = asyncio.create_task(giveaway_loop())
-        bot.autopost_task = asyncio.create_task(autopost_loop())
     await bot.change_presence(activity=discord.CustomActivity(name="/ask — спросить нейросеть"))
 
 
@@ -1213,6 +956,26 @@ async def ask_cmd(interaction: discord.Interaction, вопрос: str):
             await interaction.followup.send("Внутренняя ошибка, записал в лог. Попробуй ещё раз.")
         except Exception:
             pass
+
+
+@bot.tree.command(name="version", description="Версия сборки бота")
+async def version_cmd(interaction: discord.Interaction):
+    await interaction.response.send_message(
+        f"Сборка: `{BUILD}`\nКарточки: {'да' if cards else 'нет (нет pillow)'}", ephemeral=True
+    )
+
+
+@bot.tree.command(name="reminders", description="Мои напоминания")
+async def reminders_cmd(interaction: discord.Interaction):
+    items = [item for item in extras.load_reminders() if item.get("user") == interaction.user.id]
+    if not items:
+        await interaction.response.send_message("Активных напоминаний нет.", ephemeral=True)
+        return
+    lines = []
+    for item in items:
+        left = int(item.get("due", 0) - time.time())
+        lines.append(f"через {extras.human_delay(max(left, 0))}: {item.get('text')}")
+    await interaction.response.send_message("\n".join(lines[:15]), ephemeral=True)
 
 
 @bot.tree.command(name="reset", description="Очистить историю диалога")
@@ -1396,6 +1159,9 @@ async def main():
     if not TOKEN or not API_KEY:
         log("Нет DISCORD_TOKEN или API_KEY в .env — запуск отменён.")
         return
+    asyncio.create_task(reminder_loop())
+    asyncio.create_task(giveaway_loop())
+    asyncio.create_task(autopost_loop())
     async with bot:
         await bot.start(TOKEN)
 
