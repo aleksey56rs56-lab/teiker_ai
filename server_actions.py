@@ -115,20 +115,32 @@ def parse_color(value):
         return None
 
 
-def extract_action(text):
-    """Достаёт первое JSON-действие из ответа модели, если оно там есть."""
+def extract_actions(text):
+    """Достаёт список действий из ответа модели: одиночное или {"actions": [...]}."""
     if not text:
-        return None
-    candidates = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
-    candidates += re.findall(r"\{[^{}]*\"action\"[^{}]*\}", text, re.DOTALL)
-    for chunk in candidates:
+        return []
+    chunks = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
+    chunks += re.findall(r"\{.*\}", text, re.DOTALL)
+    for chunk in chunks:
         try:
             data = json.loads(chunk)
         except Exception:
             continue
-        if isinstance(data, dict) and data.get("action") in ACTIONS:
-            return data
-    return None
+        if not isinstance(data, dict):
+            continue
+        if isinstance(data.get("actions"), list):
+            found = [a for a in data["actions"] if isinstance(a, dict) and a.get("action") in ACTIONS]
+            if found:
+                return found[:15]
+        if data.get("action") in ACTIONS:
+            return [data]
+    return []
+
+
+def extract_action(text):
+    """Первое действие из ответа модели или None."""
+    found = extract_actions(text)
+    return found[0] if found else None
 
 
 def validate(action):
@@ -390,9 +402,23 @@ async def execute(guild, action, author):
 
 
 AGENT_PROMPT = """Ты управляешь Discord-сервером по просьбе владельца.
+У тебя есть настоящие права: ты умеешь создавать и удалять каналы, категории и роли, менять их,
+выдавать роли участникам и настраивать доступ. Никогда не отвечай, что ты «просто текстовый помощник»
+или что не можешь менять сервер — ты можешь, просто верни JSON.
+
 JSON-действие выдавай ТОЛЬКО если человек прямо, повелительно просит что-то изменить на сервере.
 Если это вопрос, шутка, ругань, жалоба, разговор о боте или о том, что он сделал раньше —
 отвечай обычным текстом, БЕЗ JSON.
+
+Если просят сразу много (например «сделай сервер новогодним: создай категории, каналы и роли»),
+верни один объект с массивом, до 15 действий, в правильном порядке — сначала категории,
+потом каналы внутри них, потом роли:
+{"actions":[
+  {"action":"create_channel","name":"🎄 Новогоднее","type":"category"},
+  {"action":"create_channel","name":"🎁 подарки","type":"text","category":"🎄 Новогоднее"},
+  {"action":"create_role","name":"🎅 Снегурочка","color":"#E74C3C","permissions":[]}
+]}
+Названия, эмодзи и цвета придумывай под тему, если человек не назвал свои.
 
 Примеры, где JSON НЕ нужен (отвечай текстом):
 - «да нахуй ты роли создаешь» → «Понял, больше ничего не трогаю без просьбы.»
@@ -429,6 +455,7 @@ add_reactions, priority_speaker, stream, create_instant_invite, manage_nicknames
   это create_ticket: в name кратко тема из просьбы (2-3 слова), category оставь «Тикеты»,
   support_role указывай только если человек назвал роль поддержки.
 - Если просят закрыть тикет — close_ticket.
+- В массив actions клади только действия, не текст и не пояснения.
 - Только то, что просили: одно действие — один JSON.
 - Если просят несколько вещей сразу — выбери главную и скажи словами, что остальное нужно повторить отдельно.
 - Если это обычный вопрос или болтовня — отвечай обычным текстом, без JSON.
