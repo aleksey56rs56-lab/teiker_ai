@@ -34,7 +34,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-access2"
+BUILD = "2026-12-08-mentions2"
 
 
 def log(msg):
@@ -156,7 +156,7 @@ IDENTITY_AVATAR_RE = re.compile(
 )
 
 AUTO_VALUES = ("авто", "auto", "рандом", "random", "сам")
-PROFILE_FILE = BASE / "profiles.json"
+PROFILE_FILE = extras.storage_path("profiles.json")
 FALLBACK_NAMES = ["Люмен", "Астра", "Нова", "Кобальт", "Феникс", "Скай", "Эхо", "Вектор", "Орион", "Нимбус"]
 INVENT_THEMES = [
     "космос и звёзды", "зима и снег", "огонь и искры", "лес и тишина", "ночь и неон",
@@ -729,6 +729,21 @@ async def handle_poll(send, channel, text):
     return True
 
 
+OWNER_CLAIM_RE = re.compile(
+    r"(?:я\s+(?:теперь\s+|твой\s+|новый\s+|новый\s+твой\s+)*владелец|"
+    r"я\s+(?:твой\s+)?хозяин|я\s+твой\s+(?:создатель|мастер)|"
+    r"сделай\s+меня\s+владельцем|передай\s+(?:мне\s+)?(?:права|владение)|"
+    r"теперь\s+я\s+(?:твой\s+)?владелец)",
+    re.IGNORECASE,
+)
+OWNER_QUESTION_RE = re.compile(
+    r"(?:кто\s+(?:твой|твоя|у\s+тебя)\s+(?:владелец|хозяин|создатель|мастер|босс)|"
+    r"твой\s+(?:владелец|хозяин|создатель)|кто\s+тебя\s+(?:создал|сделал|запустил)|"
+    r"кому\s+ты\s+подчиняешься|кто\s+тобой\s+управляет)",
+    re.IGNORECASE,
+)
+OWNER_ANSWER = "Мой владелец великий Teiker"
+
 TRANSLATE_RE = re.compile(r"\bпереведи", re.IGNORECASE)
 GIVEAWAY_RE = re.compile(r"\bрозыгрыш", re.IGNORECASE)
 AUTOPOST_RE = re.compile(r"\b(пости|публикуй|автопост)", re.IGNORECASE)
@@ -996,7 +1011,7 @@ async def autopost_loop():
             log(f"autopost loop error: {e!r}")
 
 
-TRUST_FILE = BASE / "trusted.json"
+TRUST_FILE = extras.storage_path("trusted.json")
 DEFAULT_OWNER_ID = 323833817175556106
 OWNER_IDS = {int(x) for x in os.environ.get("OWNER_ID", "").replace(" ", "").split(",") if x.isdigit()} or {DEFAULT_OWNER_ID}
 
@@ -1046,20 +1061,25 @@ def can_control(member, guild=None):
 
 
 async def handle_trust(send, text, guild, member):
-    if not guild:
-        await send("Это работает только на сервере.")
-        return True
-
+    text = text or ""
     if re.search(r"(канал|роль|тикет|категор)", text, re.IGNORECASE):
         return False
 
     grant = TRUST_GRANT_RE.search(text)
     revoke = TRUST_REVOKE_RE.search(text)
+    wants_list = bool(TRUST_LIST_RE.search(text)) and not grant and not revoke
 
-    if TRUST_LIST_RE.search(text) and not grant and not revoke:
+    if not grant and not revoke and not wants_list:
+        return False
+
+    if not guild:
+        await send("Это работает только на сервере.")
+        return True
+
+    if wants_list:
         ids = trusted_ids(guild)
         if not ids:
-            await send("Кроме владельца и администраторов никто управлять не может.")
+            await send("Кроме владельца бота и администраторов никто управлять не может.")
             return True
         names = []
         for uid in ids:
@@ -1068,16 +1088,8 @@ async def handle_trust(send, text, guild, member):
         await send("Могут управлять мной: " + ", ".join(names))
         return True
 
-    target_id = None
-    action = None
-    if grant:
-        target_id = int(grant.group(1))
-        action = "grant"
-    elif revoke:
-        target_id = int(revoke.group(1))
-        action = "revoke"
-    else:
-        return False
+    target_id = int(grant.group(1)) if grant else int(revoke.group(1))
+    action = "grant" if grant else "revoke"
 
     if not is_bot_owner(member):
         await send("Менять права на управление может только владелец бота.")
@@ -1087,18 +1099,26 @@ async def handle_trust(send, text, guild, member):
     key = str(guild.id)
     current = set(data["guilds"].get(key, []))
     target = guild.get_member(target_id)
+    label = getattr(target, "mention", f"<@{target_id}>") if target else f"<@{target_id}>"
 
     if action == "grant":
         current.add(target_id)
-        data["guilds"][key] = sorted(current)
-        save_trust(data)
-        label = getattr(target, "mention", f"<@{target_id}>") if target else f"<@{target_id}>"
-        await send(f"Готово: {label} теперь может мной управлять.")
     else:
         current.discard(target_id)
-        data["guilds"][key] = sorted(current)
-        save_trust(data)
-        label = getattr(target, "mention", f"<@{target_id}>") if target else f"<@{target_id}>"
+    data["guilds"][key] = sorted(current)
+    save_trust(data)
+
+    saved = set(load_trust().get("guilds", {}).get(key, []))
+    ok = (target_id in saved) if action == "grant" else (target_id not in saved)
+    if not ok:
+        log(f"trust save failed: {TRUST_FILE} (read-only?)")
+        await send("Не смог сохранить права: папка данных недоступна для записи. "
+                   "Нужно задать переменную DATA_DIR в постоянную папку.")
+        return True
+
+    if action == "grant":
+        await send(f"Готово: {label} теперь может мной управлять.")
+    else:
         await send(f"Готово: {label} больше не может мной управлять.")
     return True
 
@@ -1138,7 +1158,7 @@ async def reminder_loop():
             log(f"reminder loop error: {e!r}")
 
 
-async def pipeline(send, text, guild, member, channel, key):
+async def pipeline(send, text, guild, member, channel, key, source=None):
     if is_bot_creation_request(text):
         await send(BOT_CREATE_TEXT)
         return
@@ -1218,6 +1238,17 @@ async def pipeline(send, text, guild, member, channel, key):
     if await handle_trust(send, text, guild, member):
         return
 
+    if OWNER_CLAIM_RE.search(text):
+        if is_bot_owner(member):
+            await send("Ты и есть мой владелец, великий Teiker.")
+        else:
+            await send(OWNER_ANSWER)
+        return
+
+    if OWNER_QUESTION_RE.search(text):
+        await send(OWNER_ANSWER)
+        return
+
     if TRANSLATE_RE.search(text):
         await handle_translate(send, text)
         return
@@ -1265,7 +1296,9 @@ async def pipeline(send, text, guild, member, channel, key):
         else:
             system += ("\n\nУ пользователя НЕТ прав управления сервером. Не выполняй действия и не пиши "
                        "инструкции «как сделать вручную» — коротко скажи, что нужно попросить администратора. "
-                       "Открывать тикеты, отвечать на вопросы, погода, картинки, перевод — можно всем.")
+                       "Если спросят «что ты умеешь / что я могу» — перечисляй только доступное всем: "
+                       "общение, вопросы, погода, картинки, перевод, документы, тикеты, напоминания, опросы. "
+                       "Не обещай управление каналами и ролями.")
     async with channel.typing():
         async with aiohttp.ClientSession() as session:
             answer, error = await ask_mistral(session, list(history), system=system)
@@ -1291,6 +1324,20 @@ async def pipeline(send, text, guild, member, channel, key):
     if not actions:
         await send_parts(send, extras.format_discord(answer))
         return
+
+    if source is not None:
+        wants_self = bool(re.search(r"\b(мне|себя|себе|на меня)\b", text, re.IGNORECASE))
+        humans = [m for m in getattr(source, "mentions", [])
+                  if not getattr(m, "bot", False) and m.id != getattr(bot.user, "id", None)]
+        target_id = None
+        if wants_self:
+            target_id = member.id
+        elif len(humans) == 1:
+            target_id = humans[0].id
+        if target_id is not None:
+            for item in actions:
+                if item.get("member"):
+                    item["member"] = str(target_id)
 
     problems = [p for p in (sa.validate(a) for a in actions) if p]
     if problems:
@@ -1322,6 +1369,7 @@ async def pipeline(send, text, guild, member, channel, key):
 
 @bot.event
 async def on_ready():
+    log(f"storage: {extras.DATA_DIR}")
     try:
         synced = await bot.tree.sync()
         log(f"build {BUILD} | logged in as {bot.user} | commands synced: {len(synced)} | model: {MODEL} | url: {API_URL}")
@@ -1527,7 +1575,7 @@ async def on_message(message: discord.Message):
         try:
             if await handle_document(send, message.channel, message):
                 return
-            await pipeline(send, text, message.guild, message.author, message.channel, key)
+            await pipeline(send, text, message.guild, message.author, message.channel, key, source=message)
         except Exception as e:
             import traceback
 
