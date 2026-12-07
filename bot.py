@@ -30,10 +30,13 @@ MAX_REPLY = 1900
 
 
 def log(msg):
-    line = f"[{time.strftime('%d.%m.%Y %H:%M:%S')}] {msg}\n"
-    with open(LOG, "a", encoding="utf-8") as f:
-        f.write(line)
-    print(line.strip())
+    line = f"[{time.strftime('%d.%m.%Y %H:%M:%S')}] {msg}"
+    try:
+        with open(LOG, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+    print(line)
 
 
 def load_env():
@@ -612,16 +615,26 @@ async def on_ready():
 @bot.tree.command(name="ask", description="Задать вопрос нейросети или задание боту")
 @app_commands.describe(вопрос="Что спросить или сделать")
 async def ask_cmd(interaction: discord.Interaction, вопрос: str):
+    import traceback
+
     if not cooldown_ok(interaction.user.id):
         await interaction.response.send_message("Не так быстро, подожди пару секунд.", ephemeral=True)
         return
     await interaction.response.defer(thinking=True)
+    log(f"/ask от {interaction.user} в {interaction.guild}: {вопрос[:80]}")
 
     async def send(text, file=None):
         await (interaction.followup.send(text, file=file) if file else interaction.followup.send(text))
 
     key = (interaction.channel_id, interaction.user.id)
-    await pipeline(send, вопрос, interaction.guild, interaction.user, interaction.channel, key)
+    try:
+        await pipeline(send, вопрос, interaction.guild, interaction.user, interaction.channel, key)
+    except Exception:
+        log("ask crash: " + traceback.format_exc())
+        try:
+            await interaction.followup.send("Внутренняя ошибка, записал в лог. Попробуй ещё раз.")
+        except Exception:
+            pass
 
 
 @bot.tree.command(name="reset", description="Очистить историю диалога")
@@ -738,7 +751,15 @@ async def on_message(message: discord.Message):
         async def send(text, file=None):
             await (message.reply(text, file=file) if file else message.reply(text))
 
-        await pipeline(send, text, message.guild, message.author, message.channel, key)
+        try:
+            await pipeline(send, text, message.guild, message.author, message.channel, key)
+        except Exception:
+            import traceback
+            log("message crash: " + traceback.format_exc())
+            try:
+                await message.reply("Внутренняя ошибка, записал в лог.")
+            except Exception:
+                pass
         return
     await bot.process_commands(message)
 
@@ -746,7 +767,7 @@ async def on_message(message: discord.Message):
 def should_supervise():
     if os.environ.get("MULTIBOT_CHILD"):
         return False
-    if os.environ.get("MULTIBOT") == "0":
+    if os.environ.get("MULTIBOT", "0").strip() != "1":
         return False
     try:
         cfg = BASE / "bots.txt"
@@ -781,7 +802,12 @@ async def main():
 
 
 if __name__ == "__main__":
+    import traceback
+
     try:
         asyncio.run(main())
     except KeyboardInterrupt:
         log("stopped")
+    except Exception:
+        log("crash: " + traceback.format_exc())
+        raise
