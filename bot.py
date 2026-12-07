@@ -1,4 +1,4 @@
-import asyncio
+﻿import asyncio
 import io
 import json
 import os
@@ -12,6 +12,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+import extras
 import image_gen
 import open_meteo
 import server_actions as sa
@@ -577,6 +578,142 @@ BOT_CREATE_TEXT = (
 )
 
 
+
+STATS_RE = re.compile(r"(статистик|сколько\s+(участник|людей|каналов|ролей)|инфо\w*\s+о\s+сервере)", re.IGNORECASE)
+CURRENCY_RE = re.compile(r"(курс|доллар|евро|юан|валют|фунт|иен|тенге|лир)", re.IGNORECASE)
+REMIND_RE = re.compile(r"\bнапомни", re.IGNORECASE)
+POLL_RE = re.compile(r"(создай\s+опрос|сделай\s+опрос|устрой\s+опрос|голосование)", re.IGNORECASE)
+DICE_RE = re.compile(r"(кубик|кости|монетк|орёл|орел|решка|\b\d*d\d+\b)", re.IGNORECASE)
+LINK_RE = re.compile(r"https?://[^\s<>]+")
+
+CURRENCY_CODES = {
+    "доллар": "USD", "доллары": "USD", "usd": "USD", "евро": "EUR", "eur": "EUR",
+    "юан": "CNY", "cny": "CNY", "фунт": "GBP", "gbp": "GBP", "иен": "JPY", "jpy": "JPY",
+    "тенге": "KZT", "kzt": "KZT", "лира": "TRY", "лиры": "TRY", "try": "TRY",
+}
+
+
+async def handle_stats(send, guild):
+    if not guild:
+        return False
+    humans = sum(1 for m in guild.members if not m.bot)
+    bots = sum(1 for m in guild.members if m.bot)
+    text_ch = len(guild.text_channels)
+    voice = len(guild.voice_channels)
+    cats = len(guild.categories)
+    roles = len([r for r in guild.roles if not r.is_default()])
+    owner = getattr(guild, "owner", None)
+    try:
+        created = guild.created_at.strftime("%d.%m.%Y")
+    except Exception:
+        created = "—"
+    await send(
+        f"**{guild.name}**\n"
+        f"Участники: {humans} (ботов: {bots}), всего {guild.member_count}\n"
+        f"Каналы: {text_ch} текстовых, {voice} голосовых, {cats} категорий\n"
+        f"Роли: {roles}\n"
+        f"Владелец: {owner.mention if owner else '—'}\n"
+        f"Создан: {created}"
+    )
+    return True
+
+
+async def handle_currency(send, text):
+    low = text.lower()
+    wanted = [code for word, code in CURRENCY_CODES.items() if word in low]
+    wanted = list(dict.fromkeys(wanted)) or ["USD", "EUR", "CNY"]
+    async with aiohttp.ClientSession() as session:
+        report, error = await extras.cbr_rates(session, wanted)
+    await send(error or report)
+    return True
+
+
+async def handle_link(send, channel, text, link):
+    async with channel.typing():
+        async with aiohttp.ClientSession() as session:
+            page, error = await extras.fetch_page(session, link)
+        if error:
+            await send(error)
+            return True
+        prompt = (
+            f"Ссылка: {page['url']}\nЗаголовок: {page['title']}\n\n"
+            f"Текст страницы:\n{page['text']}\n\n"
+            "Сделай краткое содержание на русском, 5-8 пунктов, только по тексту."
+        )
+        answer, err = await ask_mistral(
+            session,
+            [{"role": "user", "content": prompt}],
+            system="Ты пересказываешь веб-страницы кратко и по делу. Не выдумывай факты.",
+        )
+    if err:
+        await send(err)
+    else:
+        await send(f"**{page['title'][:120]}**\n{answer}")
+    return True
+
+
+async def handle_reminder(send, text, member, channel):
+    parsed = extras.parse_reminder(text)
+    if not parsed:
+        await send("Напиши так: «напомни через 10 минут позвонить маме» или «напомни в 18:30 встреча».")
+        return True
+    delay, body = parsed
+    items = extras.load_reminders()
+    items.append({
+        "due": time.time() + delay,
+        "text": body[:300],
+        "user": member.id,
+        "channel": channel.id,
+        "done": False,
+    })
+    extras.save_reminders(items)
+    await send(f"Запомнил. Напомню через {extras.human_delay(delay)}: {body[:200]}")
+    return True
+
+
+async def handle_poll(send, channel, text):
+    parsed = extras.poll_from_text(text)
+    if not parsed:
+        await send("Напиши так: «создай опрос: Пицца или суши? | пицца | суши» — варианты через |.")
+        return True
+    question, options = parsed
+    lines = [f"**{question}**", ""]
+    for index, option in enumerate(options):
+        lines.append(f"{extras.REACTIONS[index]} {option}")
+    message = await channel.send("\n".join(lines))
+    for reaction in extras.REACTIONS[: len(options)]:
+        await message.add_reaction(reaction)
+    return True
+
+
+async def reminder_loop():
+    await bot.wait_until_ready()
+    while not bot.is_closed():
+        await asyncio.sleep(20)
+        try:
+            items = extras.load_reminders()
+            keep = []
+            changed = False
+            for item in items:
+                if item.get("done"):
+                    changed = True
+                    continue
+                if item.get("due", 0) > time.time():
+                    keep.append(item)
+                    continue
+                changed = True
+                channel = bot.get_channel(int(item.get("channel", 0)))
+                if channel:
+                    try:
+                        await channel.send(f"<@{item.get('user')}>, напоминаю: {item.get('text')}")
+                    except Exception as e:
+                        log(f"reminder send failed: {e!r}")
+            if changed:
+                extras.save_reminders(keep)
+        except Exception as e:
+            log(f"reminder loop error: {e!r}")
+
+
 async def pipeline(send, text, guild, member, channel, key):
     if is_bot_creation_request(text):
         await send(BOT_CREATE_TEXT)
@@ -623,6 +760,32 @@ async def pipeline(send, text, guild, member, channel, key):
             await send(error)
         else:
             await send_parts(send, report)
+        return
+
+
+    if REMIND_RE.search(text):
+        await handle_reminder(send, text, member, channel)
+        return
+
+    if POLL_RE.search(text):
+        await handle_poll(send, channel, text)
+        return
+
+    if STATS_RE.search(text) and guild:
+        await handle_stats(send, guild)
+        return
+
+    if CURRENCY_RE.search(text) and not looks_like_command(text):
+        await handle_currency(send, text)
+        return
+
+    if DICE_RE.search(text) and len(text) < 80:
+        await send(extras.roll_dice(text))
+        return
+
+    link_match = LINK_RE.search(text)
+    if link_match and len(text) < 400:
+        await handle_link(send, channel, text, link_match.group(0).rstrip(".,)»"))
         return
 
     history = CONVERSATIONS[member.id]
@@ -691,6 +854,8 @@ async def on_ready():
     except Exception as e:
         log(f"sync error: {e}")
     await apply_identity()
+    if not getattr(bot, "reminder_task", None):
+        bot.reminder_task = asyncio.create_task(reminder_loop())
     await bot.change_presence(activity=discord.CustomActivity(name="/ask — спросить нейросеть"))
 
 
@@ -758,6 +923,13 @@ async def help_cmd(interaction: discord.Interaction):
         "«нарисуй кота в снегу», «сделай логотип для сервера» — пришлю картинку (Flux Schnell, бесплатно).\n\n"
         "**Погода** (доступно всем)\n"
         "«какая погода в пскове», «погода в москве» — реальные данные (Open-Meteo, без ключа).\n\n"
+        "**Полезное** (доступно всем)\n"
+        "«напомни через 10 минут позвонить» — напомню в канале;\n"
+        "«создай опрос: Пицца или суши? | пицца | суши» — опрос с реакциями;\n"
+        "«какой курс доллара» — курсы ЦБ РФ;\n"
+        "«статистика сервера» — участники, каналы, роли;\n"
+        "«кубик 2d6», «монетка» — рандом;\n"
+        "пришли ссылку — перескажу страницу.\n\n"
         "**Моё имя и аватарка**\n"
         "Профиль зафиксирован владельцем: сам я его не меняю.\n\n"
         "**Обучение**\n"
