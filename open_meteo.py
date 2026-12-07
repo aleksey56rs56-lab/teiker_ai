@@ -25,40 +25,69 @@ CASE_ENDINGS = ("ами", "ями", "ого", "его", "ому", "ему", "о�
 
 def _variants(city):
     city = city.strip().strip("«»\"'.,!?")
-    seen = [city]
-    low = city.lower()
-    for end in CASE_ENDINGS:
-        if low.endswith(end) and len(city) - len(end) >= 3:
-            seen.append(city[: -len(end)])
+    parts = [p for p in city.split() if p]
+    base = [city] + (parts if len(parts) > 1 else [])
+    seen = []
+    for item in base:
+        seen.append(item)
+        low = item.lower()
+        for adj_end in ("ом", "ем", "ому", "ого", "ым", "им"):
+            if low.endswith(adj_end) and len(item) - 2 >= 3:
+                seen.append(item[:-2] + "ий")
+                seen.append(item[:-2] + "ый")
+        for end in CASE_ENDINGS:
+            if low.endswith(end) and len(item) - len(end) >= 3:
+                seen.append(item[: -len(end)])
     return list(dict.fromkeys(seen))
 
 
+def _stem(word):
+    low = word.lower()
+    for end in CASE_ENDINGS:
+        if low.endswith(end) and len(word) - len(end) >= 3:
+            return word[: -len(end)]
+    return word
+
+
+async def _query(session, name):
+    params = {"name": name, "count": 5, "language": "ru", "format": "json"}
+    async with session.get(GEO_URL, params=params, timeout=aiohttp.ClientTimeout(total=20)) as r:
+        if r.status != 200:
+            return []
+        data = await r.json()
+    return (data.get("results") or [])[:5]
+
+
 async def geocode(session, city):
-    best_ru = None
-    best_ru_score = (9, 9)
-    best_any = None
-    best_any_score = (9, 9)
-    for variant in _variants(city):
-        params = {"name": variant, "count": 5, "language": "ru", "format": "json"}
-        async with session.get(GEO_URL, params=params, timeout=aiohttp.ClientTimeout(total=20)) as r:
-            if r.status != 200:
-                continue
-            data = await r.json()
-        for item in (data.get("results") or [])[:5]:
-            name = (item.get("name") or "").lower()
-            score = (
-                0 if name == variant.lower() else 1,
-                0 if name.startswith(variant.lower()) else 1,
-            )
-            if score < best_any_score:
-                best_any, best_any_score = item, score
-            if (item.get("country") or "") in ("Россия", "Russia") and score < best_ru_score:
-                best_ru, best_ru_score = item, score
-        if best_ru_score == (0, 0):
-            break
-    best = best_ru or best_any
-    if not best:
+    import re as _re
+
+    city = city.strip().strip("«»\"\'.,!?")
+    words = [w for w in _re.split(r"[\s\-]+", city) if w]
+    stems = [st.lower() for st in (_stem(w) for w in words) if len(st) >= 3]
+
+    queries = [city, city.replace("-", " ")]
+    for word in words:
+        queries.extend(_variants(word)[:2])
+    queries = list(dict.fromkeys(q for q in queries if q))[:8]
+
+    pool = {}
+    for name in queries:
+        for item in await _query(session, name):
+            pool[(item.get("name"), item.get("country"), item.get("latitude"))] = item
+
+    if not pool:
         return None
+
+    def score(item):
+        name = (item.get("name") or "").lower()
+        hits = sum(1 for stem in stems if stem in name)
+        return (
+            -hits,
+            0 if (item.get("country") or "") in ("Россия", "Russia") else 1,
+            0 if name == city.lower() else 1,
+        )
+
+    best = min(pool.values(), key=score)
     return {
         "name": best.get("name"),
         "country": best.get("country"),
