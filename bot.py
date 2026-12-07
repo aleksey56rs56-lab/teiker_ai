@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import re
 import time
 from collections import defaultdict, deque
 from pathlib import Path
@@ -19,6 +20,28 @@ COOLDOWNS = {}
 PENDING = {}
 PENDING_TTL = 120
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
+
+COMMAND_RE = re.compile(
+    r"(?<![\wа-яё])(создай|создайте|сделай|сделайте|добавь|добавьте|удали|удалите|убери|уберите|"
+    r"переименуй|переименуйте|выдай|выдайте|сними|снимите|запрети|запретите|разреши|разрешите|"
+    r"открой|откройте|закрой|закройте|настрой|настройте|измени|измените|поменяй|поменяйте|"
+    r"подними|поднимите|опусти|опустите|скрой|скройте|поставь|поставьте|дай)(?![\wа-яё])"
+    r"|(?<![\wа-яё])хочу\b.*\b(тикет|канал|роль)\w*"
+    r"|(?<![\wа-яё])наедине(?![\wа-яё])",
+    re.IGNORECASE,
+)
+
+
+def looks_like_command(text):
+    return bool(COMMAND_RE.search(text or ""))
+
+
+CORRECTION_RE = re.compile(
+    r"(не то|не так|не ту|не просил|не просила|отмени|откати|неправильно|убери это|ты че|нахуй ты)",
+    re.IGNORECASE,
+)
+REMEMBER_RE = re.compile(r"^\s*(запомни|заучи|в правило|учись)\b[:,]?\s*(.+)$", re.IGNORECASE)
+LAST_ACTION = {}
 MAX_REPLY = 1900
 
 
@@ -175,7 +198,10 @@ async def help_cmd(interaction: discord.Interaction):
         "Удаление каналов и ролей, права администратора и модерации — только после подтверждения «да».\n\n"
         "**Тикеты** (доступно всем)\n"
         "«открой тикет по оплате» — создам приватный канал, который видишь только ты и я. "
-        "«закрой тикет» — удалю его.",
+        "«закрой тикет» — удалю его.\n\n"
+        "**Обучение**\n"
+        "«запомни: не создавай роль без слова создай» — правило попадёт в промпт.\n"
+        "Если я сделал лишнее и ты напишешь «я не просил» — запомню, что на такую фразу действовать нельзя.",
         ephemeral=True,
     )
 
@@ -245,6 +271,7 @@ async def on_message(message: discord.Message):
             if not may_run(pending["action"], message.author):
                 await message.reply("Менять сервер может только тот, у кого есть право «Управление сервером».")
                 return
+            LAST_ACTION[key] = {"text": pending.get("text", sa.describe(pending["action"])), "ts": time.time()}
             async with message.channel.typing():
                 result = await run_action(message, pending["action"])
             await message.reply(result)
@@ -253,12 +280,36 @@ async def on_message(message: discord.Message):
             PENDING.pop(key, None)
             await message.reply("Отменил, ничего не менял.")
             return
+
+        remember = REMEMBER_RE.match(text)
+        if remember and message.guild:
+            if not can_manage(message.author):
+                await message.reply("Записывать правила может только тот, у кого есть право «Управление сервером».")
+                return
+            if sa.add_rule(remember.group(2)):
+                await message.reply("Записал в правила. Учту это в следующих запросах.")
+            else:
+                await message.reply("Не получилось записать правило, глянь лог.")
+            return
+
+        last = LAST_ACTION.get(key)
+        if (last and not pending and not looks_like_command(text)
+                and CORRECTION_RE.search(text) and time.time() - last["ts"] < 600):
+            if sa.save_lesson(last["text"], None, f"пользователь: {text[:80]}"):
+                await message.reply(
+                    f"Понял, запомнил: на «{last['text'][:70]}» больше не трогаю сервер, отвечаю текстом."
+                )
+            else:
+                await message.reply("Понял, больше не трогаю сервер на такие сообщения.")
+            LAST_ACTION.pop(key, None)
+            return
+
         if not cooldown_ok(message.author.id):
             await message.reply("Не так быстро, подожди пару секунд.")
             return
         history = CONVERSATIONS[message.author.id]
         history.append({"role": "user", "content": text})
-        system = sa.AGENT_PROMPT if message.guild else None
+        system = sa.build_prompt(text) if (message.guild and looks_like_command(text)) else None
         async with message.channel.typing():
             async with aiohttp.ClientSession() as session:
                 answer, error = await ask_mistral(session, list(history), system=system)
@@ -267,7 +318,7 @@ async def on_message(message: discord.Message):
             await message.reply(error)
             return
         history.append({"role": "assistant", "content": answer})
-        action = sa.extract_action(answer) if message.guild else None
+        action = sa.extract_action(answer) if (message.guild and looks_like_command(text)) else None
         if action:
             problem = sa.validate(action)
             if problem:
@@ -277,13 +328,14 @@ async def on_message(message: discord.Message):
                 await message.reply("Менять сервер может только тот, у кого есть право «Управление сервером».")
                 return
             if sa.is_dangerous(action):
-                PENDING[key] = {"action": action, "ts": time.time()}
+                PENDING[key] = {"action": action, "ts": time.time(), "text": text}
                 await message.reply(
                     f"Собираюсь {sa.describe(action)}.\n"
                     "Это необратимо. Ответь (снова упомянув меня) «да», чтобы выполнить, "
                     "или «нет». Через 2 минуты отменю сам."
                 )
                 return
+            LAST_ACTION[key] = {"text": text, "ts": time.time()}
             async with message.channel.typing():
                 result = await run_action(message, action)
             await message.reply(result)
