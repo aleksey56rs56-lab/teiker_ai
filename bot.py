@@ -34,7 +34,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-mentions2"
+BUILD = "2026-12-08-owner-qa"
 
 
 def log(msg):
@@ -737,11 +737,18 @@ OWNER_CLAIM_RE = re.compile(
     re.IGNORECASE,
 )
 OWNER_QUESTION_RE = re.compile(
-    r"(?:кто\s+(?:твой|твоя|у\s+тебя)\s+(?:владелец|хозяин|создатель|мастер|босс)|"
-    r"твой\s+(?:владелец|хозяин|создатель)|кто\s+тебя\s+(?:создал|сделал|запустил)|"
+    r"(?:кто\s+(?:твой|твоя)?\s*(?:владелец|хозяин|создатель|мастер|босс)\b|"
+    r"кто\s+(?:у\s+тебя)\s+(?:владелец|хозяин|создатель)|"
+    r"твой\s+(?:владелец|хозяин|создатель)\b|"
+    r"кто\s+тебя\s+(?:создал|сделал|запустил)|"
     r"кому\s+ты\s+подчиняешься|кто\s+тобой\s+управляет)",
     re.IGNORECASE,
 )
+DEPUTY_QUESTION_RE = re.compile(
+    r"(?:со[\-\s]?владел|заместител|зам\b|помощник\w*\s+владел|второй\s+владелец)",
+    re.IGNORECASE,
+)
+DEPUTY_ANSWER = "Заместителей и со-владельцев у меня нет. Мой владелец великий Teiker."
 OWNER_ANSWER = "Мой владелец великий Teiker"
 
 TRANSLATE_RE = re.compile(r"\bпереведи", re.IGNORECASE)
@@ -1243,6 +1250,10 @@ async def pipeline(send, text, guild, member, channel, key, source=None):
             await send("Ты и есть мой владелец, великий Teiker.")
         else:
             await send(OWNER_ANSWER)
+        return
+
+    if DEPUTY_QUESTION_RE.search(text):
+        await send(DEPUTY_ANSWER)
         return
 
     if OWNER_QUESTION_RE.search(text):
