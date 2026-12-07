@@ -13,6 +13,7 @@ from discord import app_commands
 from discord.ext import commands
 
 import image_gen
+import open_meteo
 import server_actions as sa
 
 BASE = Path(__file__).resolve().parent
@@ -100,6 +101,20 @@ DRAW_VERB_RE = re.compile(
 DRAW_OBJECT_RE = re.compile(r"(картинк|изображени|пикчу|рисунок|иллюстрац)", re.IGNORECASE)
 DRAW_STRONG_RE = re.compile(r"(логотип|лого\b|аватарк|баннер|обои|постер|наклейк|обложк|арт\b|арт-)", re.IGNORECASE)
 SERVER_WORD_RE = re.compile(r"(канал|роль|категор|сервер)", re.IGNORECASE)
+WEATHER_RE = re.compile(r"(погод|прогноз|температур|градус|дожд|снегопад|ветер|жарко|холодно|мороз)", re.IGNORECASE)
+CITY_IN_RE = re.compile(r"\bв\s+([А-ЯЁA-Z][\w\-]{2,})", re.UNICODE)
+
+
+def is_weather_request(text):
+    return bool(WEATHER_RE.search(text or ""))
+
+
+def extract_city(text):
+    match = CITY_IN_RE.search(text or "")
+    if match:
+        return match.group(1).strip("«»\"',.!?")
+    match = re.search(r"(?:погод\w*|прогноз\w*)\s+(?:на\s+\w+\s+)?([А-ЯЁA-Z][\w\-]{2,})", text or "", re.UNICODE)
+    return match.group(1).strip("«»\"',.!?") if match else None
 BOT_CREATE_RE = re.compile(
     r"(?:созда|сдела|запусти|подними|добав|нужен|хочу)\w*\s+(?:мне\s+)?(?:ещ[её]\s+|нов\w+\s+)*бот\w*",
     re.IGNORECASE,
@@ -543,6 +558,20 @@ async def pipeline(send, text, guild, member, channel, key):
             await send("Не могу прикрепить файл: боту нужно право «Attach Files».")
         return
 
+    if is_weather_request(text) and not looks_like_command(text):
+        city = extract_city(text)
+        if not city:
+            await send("Скажи город — например: «какая погода в Пскове».")
+            return
+        async with channel.typing():
+            async with aiohttp.ClientSession() as session:
+                report, error = await open_meteo.current_weather(session, city)
+        if error:
+            await send(error)
+        else:
+            await send_parts(send, report)
+        return
+
     history = CONVERSATIONS[member.id]
     history.append({"role": "user", "content": text})
     ctx = server_context(guild) if guild else ""
@@ -674,6 +703,8 @@ async def help_cmd(interaction: discord.Interaction):
         "«закрой тикет» — удалю его.\n\n"
         "**Картинки** (доступно всем)\n"
         "«нарисуй кота в снегу», «сделай логотип для сервера» — пришлю картинку (Flux Schnell, бесплатно).\n\n"
+        "**Погода** (доступно всем)\n"
+        "«какая погода в Пскове», «погода в Москве» — реальные данные (Open-Meteo, без ключа).\n\n"
         "**Моё имя и аватарка**\n"
         "«поставь себе имя Астра и аватарку лисы» — сменю себе профиль (лимиты Discord: имя ~2 раза в час).\n\n"
         "**Обучение**\n"
