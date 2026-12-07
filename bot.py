@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+import image_gen
 import server_actions as sa
 
 BASE = Path(__file__).resolve().parent
@@ -25,7 +27,8 @@ COMMAND_RE = re.compile(
     r"(?<![\wа-яё])(создай|создайте|сделай|сделайте|добавь|добавьте|удали|удалите|убери|уберите|"
     r"переименуй|переименуйте|выдай|выдайте|сними|снимите|запрети|запретите|разреши|разрешите|"
     r"открой|откройте|закрой|закройте|настрой|настройте|измени|измените|поменяй|поменяйте|"
-    r"подними|поднимите|опусти|опустите|скрой|скройте|поставь|поставьте|дай)(?![\wа-яё])"
+    r"подними|поднимите|опусти|опустите|скрой|скройте|поставь|поставьте|дай|делай|делайте|"
+    r"выполняй|выполняйте|приступай|приступайте|погнали|поехали)(?![\wа-яё])"
     r"|(?<![\wа-яё])хочу\b.*\b(тикет|канал|роль)\w*"
     r"|(?<![\wа-яё])наедине(?![\wа-яё])",
     re.IGNORECASE,
@@ -42,6 +45,34 @@ CORRECTION_RE = re.compile(
 )
 REMEMBER_RE = re.compile(r"^\s*(запомни|заучи|в правило|учись)\b[:,]?\s*(.+)$", re.IGNORECASE)
 LAST_ACTION = {}
+
+DRAW_RE = re.compile(
+    r"(?<![\wа-яё])(нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|нарисуем)(?![\wа-яё])"
+    r"|(?<![\wа-яё])(картинк|изображени|пикчу|арт)\w*\b",
+    re.IGNORECASE,
+)
+DRAW_CLEAN_RE = re.compile(
+    r"^\s*(нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|сделай|сделайте|"
+    r"пожалуйста|мне|картинку|картинка|изображение|пикчу|арт|рисунок)[\s,:.!—-]*",
+    re.IGNORECASE,
+)
+
+
+def is_draw_request(text):
+    return bool(DRAW_RE.search(text or "")) and bool(re.search(
+        r"(?<![\wа-яё])(нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|нарисуем)", text or "",
+        re.IGNORECASE))
+
+
+def draw_prompt(text):
+    result = text
+    for _ in range(4):
+        cleaned = DRAW_CLEAN_RE.sub("", result).strip()
+        if cleaned == result:
+            break
+        result = cleaned
+    return result or text
+
 MAX_REPLY = 1900
 
 
@@ -90,7 +121,7 @@ async def ask_mistral(session, messages, system=None):
         "model": MODEL,
         "messages": [{"role": "system", "content": system or SYSTEM_PROMPT}] + messages,
         "temperature": 0.4,
-        "max_tokens": 800,
+        "max_tokens": 1500,
     }
     headers = {
         "Authorization": f"Bearer {API_KEY}",
@@ -199,6 +230,8 @@ async def help_cmd(interaction: discord.Interaction):
         "**Тикеты** (доступно всем)\n"
         "«открой тикет по оплате» — создам приватный канал, который видишь только ты и я. "
         "«закрой тикет» — удалю его.\n\n"
+        "**Картинки** (доступно всем)\n"
+        "«нарисуй кота в снегу» — пришлю картинку (Flux Schnell, бесплатно).\n\n"
         "**Обучение**\n"
         "«запомни: не создавай роль без слова создай» — правило попадёт в промпт.\n"
         "Если я сделал лишнее и ты напишешь «я не просил» — запомню, что на такую фразу действовать нельзя.",
@@ -237,6 +270,23 @@ def take_pending(key):
         PENDING.pop(key, None)
         return None
     return item
+
+
+def server_context(guild):
+    parts = []
+    cats = [c.name for c in guild.categories][:25]
+    if cats:
+        parts.append("Категории: " + ", ".join(cats))
+    text_ch = [f"#{c.name}" for c in guild.text_channels][:45]
+    if text_ch:
+        parts.append("Текстовые каналы: " + ", ".join(text_ch))
+    voice = [c.name for c in guild.voice_channels][:20]
+    if voice:
+        parts.append("Голосовые каналы: " + ", ".join(voice))
+    roles = [r.name for r in reversed(guild.roles) if not r.is_default()][:30]
+    if roles:
+        parts.append("Роли (сверху вниз): " + ", ".join(roles))
+    return "\n".join(parts)[:1600]
 
 
 def ticket_owner_id(channel):
@@ -309,9 +359,27 @@ async def on_message(message: discord.Message):
         if not cooldown_ok(message.author.id):
             await message.reply("Не так быстро, подожди пару секунд.")
             return
+        if is_draw_request(text):
+            prompt = draw_prompt(text)
+            async with message.channel.typing():
+                async with aiohttp.ClientSession() as session:
+                    data, err = await image_gen.generate(session, API_URL, API_KEY, prompt)
+            if err:
+                log(f"image error: {err[:200]}")
+                await message.reply(err[:300])
+                return
+            try:
+                await message.reply(
+                    f"Готово: {prompt[:150]}",
+                    file=discord.File(io.BytesIO(data), filename=f"image.{image_gen.guess_ext(data)}"),
+                )
+            except discord.Forbidden:
+                await message.reply("Не могу прикрепить файл: боту нужно право «Attach Files».")
+            return
         history = CONVERSATIONS[message.author.id]
         history.append({"role": "user", "content": text})
-        system = sa.build_prompt(text) if (message.guild and looks_like_command(text)) else None
+        ctx = server_context(message.guild) if message.guild else ""
+        system = sa.build_prompt(text, ctx) if message.guild else None
         async with message.channel.typing():
             async with aiohttp.ClientSession() as session:
                 answer, error = await ask_mistral(session, list(history), system=system)
@@ -319,8 +387,18 @@ async def on_message(message: discord.Message):
             history.pop()
             await message.reply(error)
             return
-        history.append({"role": "assistant", "content": answer})
         actions = sa.extract_actions(answer) if (message.guild and looks_like_command(text)) else []
+        if message.guild and looks_like_command(text) and not actions:
+            strict = [{"role": "user", "content": text + "\n\nВерни ТОЛЬКО JSON с действиями, без текста и списков."}]
+            async with message.channel.typing():
+                async with aiohttp.ClientSession() as session:
+                    retry, retry_error = await ask_mistral(session, strict, system=sa.build_prompt(text, ctx))
+            if not retry_error:
+                found = sa.extract_actions(retry)
+                if found:
+                    actions = found
+                    answer = retry
+        history.append({"role": "assistant", "content": answer})
         if actions:
             problems = [p for p in (sa.validate(a) for a in actions) if p]
             if problems:
