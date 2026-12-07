@@ -34,7 +34,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-07-final"
+BUILD = "2026-12-08-access"
 
 
 def log(msg):
@@ -355,10 +355,10 @@ def can_manage(member):
     return bool(perms and (perms.administrator or perms.manage_guild))
 
 
-def may_run(action, member):
+def may_run(action, member, guild=None):
     if action.get("action") in TICKET_ACTIONS:
         return True
-    return can_manage(member)
+    return can_control(member, guild)
 
 
 async def run_action(guild, member, action):
@@ -802,8 +802,8 @@ async def handle_document(send, channel, message):
 
 
 async def handle_giveaway(send, channel, text, member):
-    if not can_manage(member):
-        await send("Розыгрыши может запускать только тот, у кого есть «Управление сервером».")
+    if not can_control(member):
+        await send("Розыгрыши может запускать только администратор или доверенный.")
         return True
     delay = extras.parse_delay(text) or 1800
     prize = re.sub(r"^.*?розыгрыш\w*\s*", "", text, flags=re.IGNORECASE)
@@ -829,8 +829,8 @@ async def handle_giveaway(send, channel, text, member):
 
 
 async def handle_autopost(send, guild, text, member):
-    if not can_manage(member):
-        await send("Автопостинг может настроить только тот, у кого есть «Управление сервером».")
+    if not can_control(member):
+        await send("Автопостинг может настроить только администратор или доверенный.")
         return True
     if not guild:
         return True
@@ -996,6 +996,109 @@ async def autopost_loop():
             log(f"autopost loop error: {e!r}")
 
 
+TRUST_FILE = BASE / "trusted.json"
+DEFAULT_OWNER_ID = 323833817175556106
+OWNER_IDS = {int(x) for x in os.environ.get("OWNER_ID", "").replace(" ", "").split(",") if x.isdigit()} or {DEFAULT_OWNER_ID}
+
+TRUST_GRANT_RE = re.compile(
+    r"(?:разреши|дай\s+права|добавь\s+в\s+доверенные|доверь|allow)\s+.*?<@!?(\d+)>",
+    re.IGNORECASE,
+)
+TRUST_REVOKE_RE = re.compile(
+    r"(?:запрети|забери\s+права|убери\s+права|удали\s+из\s+доверенных|revoke)\s+.*?<@!?(\d+)>",
+    re.IGNORECASE,
+)
+TRUST_LIST_RE = re.compile(r"(?:кто\s+может\s+управлять|список\s+доверенных|доверенные)", re.IGNORECASE)
+
+
+def load_trust():
+    data = extras.load_json(TRUST_FILE, {})
+    data.setdefault("guilds", {})
+    data.setdefault("global", [])
+    return data
+
+
+def save_trust(data):
+    extras.save_json(TRUST_FILE, data)
+
+
+def trusted_ids(guild):
+    data = load_trust()
+    ids = set(data.get("global", []))
+    if guild:
+        ids.update(data.get("guilds", {}).get(str(guild.id), []))
+    return ids
+
+
+def is_bot_owner(member):
+    return getattr(member, "id", None) in OWNER_IDS
+
+
+def can_control(member, guild=None):
+    if is_bot_owner(member):
+        return True
+    perms = getattr(member, "guild_permissions", None)
+    if perms and perms.administrator:
+        return True
+    guild = guild or getattr(member, "guild", None)
+    return getattr(member, "id", None) in trusted_ids(guild)
+
+
+async def handle_trust(send, text, guild, member):
+    if not guild:
+        await send("Это работает только на сервере.")
+        return True
+
+    grant = TRUST_GRANT_RE.search(text)
+    revoke = TRUST_REVOKE_RE.search(text)
+
+    if TRUST_LIST_RE.search(text) and not grant and not revoke:
+        ids = trusted_ids(guild)
+        if not ids:
+            await send("Кроме владельца и администраторов никто управлять не может.")
+            return True
+        names = []
+        for uid in ids:
+            target = guild.get_member(int(uid))
+            names.append(getattr(target, "mention", f"<@{uid}>") if target else f"<@{uid}>")
+        await send("Могут управлять мной: " + ", ".join(names))
+        return True
+
+    target_id = None
+    action = None
+    if grant:
+        target_id = int(grant.group(1))
+        action = "grant"
+    elif revoke:
+        target_id = int(revoke.group(1))
+        action = "revoke"
+    else:
+        return False
+
+    if not is_bot_owner(member):
+        await send("Менять права на управление может только владелец бота.")
+        return True
+
+    data = load_trust()
+    key = str(guild.id)
+    current = set(data["guilds"].get(key, []))
+    target = guild.get_member(target_id)
+
+    if action == "grant":
+        current.add(target_id)
+        data["guilds"][key] = sorted(current)
+        save_trust(data)
+        label = getattr(target, "mention", f"<@{target_id}>") if target else f"<@{target_id}>"
+        await send(f"Готово: {label} теперь может мной управлять.")
+    else:
+        current.discard(target_id)
+        data["guilds"][key] = sorted(current)
+        save_trust(data)
+        label = getattr(target, "mention", f"<@{target_id}>") if target else f"<@{target_id}>"
+        await send(f"Готово: {label} больше не может мной управлять.")
+    return True
+
+
 async def check_reminders():
     items = extras.load_reminders()
     keep = []
@@ -1038,8 +1141,8 @@ async def pipeline(send, text, guild, member, channel, key):
 
     identity = parse_identity(text)
     if identity:
-        if guild and not can_manage(member):
-            await send("Менять моё имя и аватарку может только тот, у кого есть право «Управление сервером».")
+        if guild and not can_control(member):
+            await send("Менять моё имя и аватарку может только администратор или доверенный.")
             return
         await change_identity(send, channel, *identity)
         return
@@ -1108,6 +1211,10 @@ async def pipeline(send, text, guild, member, channel, key):
 
 
 
+    if TRUST_GRANT_RE.search(text) or TRUST_REVOKE_RE.search(text) or TRUST_LIST_RE.search(text):
+        if await handle_trust(send, text, guild, member):
+            return
+
     if TRANSLATE_RE.search(text):
         await handle_translate(send, text)
         return
@@ -1149,6 +1256,13 @@ async def pipeline(send, text, guild, member, channel, key):
     history.append({"role": "user", "content": text})
     ctx = server_context(guild) if guild else ""
     system = sa.build_prompt(text, ctx) if guild else None
+    if guild and system:
+        if can_control(member, guild):
+            system += "\n\nПользователь имеет права управления сервером: можешь выполнять действия."
+        else:
+            system += ("\n\nУ пользователя НЕТ прав управления сервером. Не выполняй действия и не пиши "
+                       "инструкции «как сделать вручную» — коротко скажи, что нужно попросить администратора. "
+                       "Открывать тикеты, отвечать на вопросы, погода, картинки, перевод — можно всем.")
     async with channel.typing():
         async with aiohttp.ClientSession() as session:
             answer, error = await ask_mistral(session, list(history), system=system)
@@ -1179,8 +1293,8 @@ async def pipeline(send, text, guild, member, channel, key):
     if problems:
         await send("Не могу выполнить: " + "; ".join(problems[:3]))
         return
-    if any(not may_run(a, member) for a in actions):
-        await send("Менять сервер может только тот, у кого есть право «Управление сервером».")
+    if any(not may_run(a, member, guild) for a in actions):
+        await send("Менять сервер может только администратор или тот, кому владелец дал право.")
         return
     if any(sa.is_dangerous(a) for a in actions):
         PENDING[key] = {"actions": actions, "ts": time.time(), "text": text}
@@ -1248,10 +1362,12 @@ async def ask_cmd(interaction: discord.Interaction, вопрос: str):
 @bot.tree.command(name="version", description="Версия сборки бота")
 async def version_cmd(interaction: discord.Interaction):
     new_weather = hasattr(open_meteo, "weather_data")
+    owners = ", ".join(f"`{x}`" for x in sorted(OWNER_IDS))
     await interaction.response.send_message(
         f"Сборка: `{BUILD}`\n"
         f"Карточки: {'да' if cards and cards.fonts_available() else 'нет (нужен pillow и шрифт в fonts/)'}\n"
-        f"open_meteo: {'новый' if new_weather else 'старый — залей open_meteo.py'}",
+        f"open_meteo: {'новый' if new_weather else 'старый — залей open_meteo.py'}\n"
+        f"Владелец бота: {owners}",
         ephemeral=True,
     )
 
@@ -1324,6 +1440,10 @@ async def help_cmd(interaction: discord.Interaction):
         "**Антиспам** — включён: удаляю капс, спам приглашениями, 6+ упоминаний и повторы.\n\n"
         "**Моё имя и аватарка**\n"
         "Профиль зафиксирован владельцем: сам я его не меняю.\n\n"
+        "**Кто мной управляет**\n"
+        "По умолчанию: владелец бота (я) и администраторы сервера. Владелец сервера сам по себе прав не даёт.\n"
+        "Только владелец бота может выдать право: «разреши управлять @Вася», забрать: «запрети управлять @Вася», "
+        "посмотреть: «кто может управлять».\n\n"
         "**Обучение**\n"
         "«запомни: не создавай роль без слова создай» — правило попадёт в промпт.\n"
         "Если я сделал лишнее и ты напишешь «я не просил» — запомню, что на такую фразу действовать нельзя.",
@@ -1353,8 +1473,8 @@ async def on_message(message: discord.Message):
         if pending and word in ("да", "давай", "yes", "ок", "ok", "подтверждаю"):
             PENDING.pop(key, None)
             actions = pending.get("actions") or [pending["action"]]
-            if not all(may_run(a, message.author) for a in actions):
-                await message.reply("Менять сервер может только тот, у кого есть право «Управление сервером».")
+            if not all(may_run(a, message.author, message.guild) for a in actions):
+                await message.reply("Менять сервер может только администратор или тот, кому владелец дал право.")
                 return
             LAST_ACTION[key] = {"text": pending.get("text", ""), "ts": time.time()}
             results = await execute_batch(message.channel, message.guild, message.author, actions)
@@ -1368,7 +1488,7 @@ async def on_message(message: discord.Message):
 
         remember = REMEMBER_RE.match(text)
         if remember and message.guild:
-            if not can_manage(message.author):
+            if not can_control(message.author, message.guild):
                 await message.reply("Записывать правила может только тот, у кого есть право «Управление сервером».")
                 return
             if sa.add_rule(remember.group(2)):
