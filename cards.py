@@ -5,6 +5,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
+FONT_DIR = Path(__file__).resolve().parent / "fonts"
+
 FONT_CANDIDATES = {
     "bold": [
         "C:/Windows/Fonts/arialbd.ttf",
@@ -28,13 +30,22 @@ MUTED = (148, 163, 184)
 
 
 def _font(size, bold=False):
-    for path in FONT_CANDIDATES["bold" if bold else "regular"]:
+    paths = []
+    if FONT_DIR.exists():
+        paths.extend(sorted(str(p) for p in FONT_DIR.glob("*.ttf")))
+        paths.extend(sorted(str(p) for p in FONT_DIR.glob("*.otf")))
+    paths.extend(FONT_CANDIDATES["bold" if bold else "regular"])
+    for path in paths:
         if Path(path).exists():
             try:
                 return ImageFont.truetype(path, size)
             except Exception:
                 continue
-    return ImageFont.load_default()
+    return None
+
+
+def fonts_available():
+    return bool(_font(20, True)) and bool(_font(20, False))
 
 
 def _gradient(width, height, top, bottom):
@@ -68,6 +79,8 @@ def _temp_text(value):
 
 
 def weather_card(data):
+    if not fonts_available():
+        return None
     image = _gradient(W, H, BG_TOP, BG_BOTTOM)
     draw = ImageDraw.Draw(image)
     accent = _accent(data.get("temp"))
@@ -118,6 +131,8 @@ def weather_card(data):
 
 
 def stats_card(data):
+    if not fonts_available():
+        return None
     image = _gradient(W, H, BG_TOP, BG_BOTTOM)
     draw = ImageDraw.Draw(image)
     accent = (129, 140, 248)
