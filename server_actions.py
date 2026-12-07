@@ -73,9 +73,9 @@ COLORS = {"красный": 0xE74C3C, "синий": 0x3498DB, "зелёный": 
           "серый": 0x95A5A6, "бирюзовый": 0x1ABC9C}
 
 ACTIONS = {
-    "create_channel", "delete_channel", "rename_channel",
+    "create_channel", "delete_channel", "rename_channel", "update_channel",
     "create_role", "update_role", "delete_role",
-    "assign_role", "remove_role", "set_channel_permissions",
+    "assign_role", "remove_role", "set_channel_permissions", "set_member_permissions",
     "create_ticket", "close_ticket",
 }
 
@@ -147,7 +147,7 @@ def validate(action):
     name = action.get("action")
     if name not in ACTIONS:
         return f"Неизвестное действие: {name}"
-    if name in ("create_channel", "rename_channel") and not str(action.get("name") or "").strip():
+    if name in ("create_channel", "rename_channel", "update_channel") and not str(action.get("name") or "").strip():
         return "Не указано имя канала."
     if name in ("delete_channel",) and not str(action.get("name") or action.get("id") or "").strip():
         return "Не указан канал."
@@ -155,8 +155,10 @@ def validate(action):
         return "Не указана роль."
     if name in ("assign_role", "remove_role") and not (action.get("member") and action.get("role")):
         return "Нужны имя участника и роль."
-    if name == "set_channel_permissions" and not (action.get("channel") and action.get("role")):
-        return "Нужны канал и роль."
+    if name == "set_channel_permissions" and not (action.get("channel") and (action.get("role") or action.get("member"))):
+        return "Нужны канал и роль (или участник)."
+    if name == "set_member_permissions" and not (action.get("channel") and action.get("member")):
+        return "Нужны канал и участник."
     return None
 
 
@@ -181,6 +183,17 @@ def describe(action):
         return f"удалить канал «{action.get('name')}»"
     if name == "rename_channel":
         return f"переименовать канал «{action.get('name')}» в «{action.get('new_name')}»"
+    if name == "update_channel":
+        changes = []
+        if action.get("new_name"):
+            changes.append(f"имя → «{action['new_name']}»")
+        if action.get("topic") is not None:
+            changes.append(f"тема «{str(action['topic'])[:60]}»")
+        if action.get("slowmode") is not None:
+            changes.append(f"слоумод {action['slowmode']} с")
+        if action.get("category"):
+            changes.append(f"категория «{action['category']}»")
+        return f"изменить канал «{action.get('name')}»" + (" (" + "; ".join(changes) + ")" if changes else "")
     if name == "create_role":
         perms = ", ".join(action.get("permissions") or []) or "без прав"
         return f"создать роль «{action.get('name')}» ({perms})"
@@ -201,6 +214,9 @@ def describe(action):
         return f"снять роль «{action.get('role')}» с {action.get('member')}"
     if name == "set_channel_permissions":
         return (f"в канале «{action.get('channel')}» изменить права роли «{action.get('role')}»"
+                f" (allow: {action.get('allow') or '—'}, deny: {action.get('deny') or '—'})")
+    if name == "set_member_permissions":
+        return (f"в канале «{action.get('channel')}» изменить права участника {action.get('member')}"
                 f" (allow: {action.get('allow') or '—'}, deny: {action.get('deny') or '—'})")
     if name == "create_ticket":
         where = f" в категории «{action['category']}»" if action.get("category") else ""
@@ -302,6 +318,9 @@ async def execute(guild, action, author):
         if action.get("category"):
             found = _find_channel(guild, action["category"])
             category = found if found and found.type == discord.ChannelType.category else None
+        existing = _find_channel(guild, action["name"])
+        if existing and existing.type == ch_type:
+            return f"Канал «{action['name']}» уже есть — пропустил."
         channel = await guild.create_text_channel(action["name"], category=category) \
             if ch_type == discord.ChannelType.text else await guild.create_voice_channel(action["name"], category=category) \
             if ch_type == discord.ChannelType.voice else await guild.create_category(action["name"])
@@ -319,10 +338,45 @@ async def execute(guild, action, author):
         channel = _find_channel(guild, action.get("name"))
         if not channel:
             return f"Не нашёл канал «{action.get('name')}»."
-        await channel.edit(name=action.get("new_name") or action.get("name"))
+        new_name = action.get("new_name") or action.get("name")
+        if _find_channel(guild, new_name) and _norm(new_name) != _norm(channel.name):
+            return f"Канал «{new_name}» уже есть — пропустил."
+        await channel.edit(name=new_name)
         return f"Готово: канал переименован в «{channel.name}»."
 
+    if name == "update_channel":
+        channel = _find_channel(guild, action.get("name"))
+        if not channel:
+            return f"Не нашёл канал «{action.get('name')}»."
+        kwargs = {"reason": f"по просьбе {who}"}
+        if action.get("new_name"):
+            new_name = str(action["new_name"])
+            if _find_channel(guild, new_name) and _norm(new_name) != _norm(channel.name):
+                return f"Канал «{new_name}» уже есть — пропустил."
+            kwargs["name"] = new_name
+        if action.get("topic") is not None:
+            kwargs["topic"] = str(action["topic"])[:1024]
+        if action.get("slowmode") is not None:
+            try:
+                kwargs["slowmode_delay"] = max(0, min(int(action["slowmode"]), 21600))
+            except (TypeError, ValueError):
+                pass
+        if action.get("category"):
+            wanted = _find_channel(guild, action["category"])
+            if wanted and wanted.type == discord.ChannelType.category:
+                kwargs["category"] = wanted
+            elif _norm(action["category"]) in ("без категории", "none", "-"):
+                kwargs["category"] = None
+            else:
+                return f"Не нашёл категорию «{action['category']}»."
+        if not kwargs or set(kwargs) == {"reason"}:
+            return "Не понял, что менять в канале."
+        await channel.edit(**kwargs)
+        return f"Готово: канал «{channel.name}» обновлён."
+
     if name == "create_role":
+        if _find_role(guild, action["name"]):
+            return f"Роль «{action['name']}» уже есть — пропустил."
         perms, unknown = parse_permissions(action.get("permissions"))
         role = await guild.create_role(
             name=action["name"], colour=parse_color(action.get("color")), permissions=perms,
@@ -385,6 +439,19 @@ async def execute(guild, action, author):
 
     if name == "set_channel_permissions":
         channel = _find_channel(guild, action.get("channel"))
+        if not action.get("role") and action.get("member"):
+            member = _find_member(guild, action.get("member"))
+            if not channel:
+                return f"Не нашёл канал «{action.get('channel')}»."
+            if not member:
+                return f"Не нашёл участника «{action.get('member')}»."
+            allow, _ = parse_permissions(action.get("allow"))
+            deny, _ = parse_permissions(action.get("deny"))
+            overwrite = channel.overwrites_for(member)
+            overwrite.update(**{k: True for k, v in allow if v})
+            overwrite.update(**{k: False for k, v in deny if v})
+            await channel.set_permissions(member, overwrite=overwrite, reason=f"по просьбе {who}")
+            return f"Готово: права {member.display_name} в {channel.mention} обновлены."
         role = _find_role(guild, action.get("role"))
         if not channel:
             return f"Не нашёл канал «{action.get('channel')}»."
@@ -398,13 +465,30 @@ async def execute(guild, action, author):
         await channel.set_permissions(role, overwrite=overwrite, reason=f"по просьбе {who}")
         return f"Готово: права роли «{role.name}» в {channel.mention} обновлены."
 
+    if name == "set_member_permissions":
+        channel = _find_channel(guild, action.get("channel"))
+        member = _find_member(guild, action.get("member"))
+        if not channel:
+            return f"Не нашёл канал «{action.get('channel')}»."
+        if not member:
+            return f"Не нашёл участника «{action.get('member')}»."
+        allow, _ = parse_permissions(action.get("allow"))
+        deny, _ = parse_permissions(action.get("deny"))
+        overwrite = channel.overwrites_for(member)
+        overwrite.update(**{k: True for k, v in allow if v})
+        overwrite.update(**{k: False for k, v in deny if v})
+        await channel.set_permissions(member, overwrite=overwrite, reason=f"по просьбе {who}")
+        return f"Готово: права {member.display_name} в {channel.mention} обновлены."
+
     return "Не понял, что сделать."
 
 
 AGENT_PROMPT = """Ты управляешь Discord-сервером по просьбе владельца.
 У тебя есть настоящие права: ты умеешь создавать и удалять каналы, категории и роли, менять их,
-выдавать роли участникам и настраивать доступ. Никогда не отвечай, что ты «просто текстовый помощник»
-или что не можешь менять сервер — ты можешь, просто верни JSON.
+выдавать роли участникам и настраивать доступ. Ты также умеешь генерировать изображения
+(логотипы, арты, картинки) — для этого человек пишет «нарисуй …» или «сделай логотип …».
+Никогда не отвечай, что ты «просто текстовый помощник», что не можешь менять сервер или
+создавать картинки — ты можешь, просто верни JSON.
 
 JSON-действие выдавай ТОЛЬКО если человек прямо, повелительно просит что-то изменить на сервере.
 Если это вопрос, шутка, ругань, жалоба, разговор о боте или о том, что он сделал раньше —
@@ -435,12 +519,14 @@ JSON-действие выдавай ТОЛЬКО если человек пря
 {"action":"create_channel","name":"название","type":"text|voice|category","category":"существующая категория"}
 {"action":"delete_channel","name":"название"}
 {"action":"rename_channel","name":"старое","new_name":"новое"}
+{"action":"update_channel","name":"канал","new_name":"новое","topic":"тема","slowmode":10,"category":"категория"}
 {"action":"create_role","name":"название","color":"#5865F2","permissions":["права"],"hoist":true}
 {"action":"update_role","name":"название","new_name":"новое","color":"#hex","permissions":["права"]}
 {"action":"delete_role","name":"название"}
 {"action":"assign_role","member":"имя или ник","role":"название"}
 {"action":"remove_role","member":"имя или ник","role":"название"}
 {"action":"set_channel_permissions","channel":"название","role":"название","allow":["права"],"deny":["права"]}
+{"action":"set_member_permissions","channel":"название","member":"имя или ник","allow":["права"],"deny":["права"]}
 {"action":"create_ticket","name":"тема тикета","category":"Тикеты","support_role":"роль поддержки"}
 {"action":"close_ticket"}
 
@@ -459,7 +545,7 @@ add_reactions, priority_speaker, stream, create_instant_invite, manage_nicknames
 - Если просят закрыть тикет — close_ticket.
 - В массив actions клади только действия, не текст и не пояснения.
 - Только то, что просили: одно действие — один JSON.
-- Если просят несколько вещей сразу — выбери главную и скажи словами, что остальное нужно повторить отдельно.
+- Несколько вещей сразу — это массив actions, а не отказ.
 - Если это обычный вопрос или болтовня — отвечай обычным текстом, без JSON.
 """
 

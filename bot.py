@@ -45,23 +45,41 @@ CORRECTION_RE = re.compile(
 )
 REMEMBER_RE = re.compile(r"^\s*(запомни|заучи|в правило|учись)\b[:,]?\s*(.+)$", re.IGNORECASE)
 LAST_ACTION = {}
+GUILD_LOCKS = defaultdict(asyncio.Lock)
+IMAGE_CD = {}
+IMAGE_COOLDOWN = 25
 
-DRAW_RE = re.compile(
-    r"(?<![\wа-яё])(нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|нарисуем)(?![\wа-яё])"
-    r"|(?<![\wа-яё])(картинк|изображени|пикчу|арт)\w*\b",
+DRAW_VERB_RE = re.compile(
+    r"(?<![\wа-яё])(нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|нарисуем|"
+    r"сделай|сделайте|создай|создайте|нужен|нужна|нужно|хочу)(?![\wа-яё])",
     re.IGNORECASE,
 )
+DRAW_OBJECT_RE = re.compile(
+    r"(картинк|изображени|пикчу|рисунок|иллюстрац)",
+    re.IGNORECASE,
+)
+DRAW_STRONG_RE = re.compile(
+    r"(логотип|лого\b|аватарк|баннер|обои|постер|наклейк|обложк|арт\b|арт-)",
+    re.IGNORECASE,
+)
+SERVER_WORD_RE = re.compile(r"(канал|роль|категор|сервер)", re.IGNORECASE)
 DRAW_CLEAN_RE = re.compile(
-    r"^\s*(нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|сделай|сделайте|"
-    r"пожалуйста|мне|картинку|картинка|изображение|пикчу|арт|рисунок)[\s,:.!—-]*",
+    r"^(?:\s*(?:нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|нарисуем|"
+    r"сделай|сделайте|создай|создайте|пожалуйста|мне|нужен|нужна|нужно|хочу|давай)\b[\s,:.!—-]*)+",
     re.IGNORECASE,
 )
 
 
 def is_draw_request(text):
-    return bool(DRAW_RE.search(text or "")) and bool(re.search(
-        r"(?<![\wа-яё])(нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|нарисуем)", text or "",
-        re.IGNORECASE))
+    text = text or ""
+    if re.search(r"(?<![\wа-яё])(нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|нарисуем)(?![\wа-яё])",
+                 text, re.IGNORECASE):
+        return True
+    if not (DRAW_VERB_RE.search(text) and (DRAW_OBJECT_RE.search(text) or DRAW_STRONG_RE.search(text))):
+        return False
+    if SERVER_WORD_RE.search(text) and not DRAW_STRONG_RE.search(text):
+        return False
+    return True
 
 
 def draw_prompt(text):
@@ -185,16 +203,12 @@ async def ask_cmd(interaction: discord.Interaction, вопрос: str):
         await interaction.response.send_message("Не так быстро, подожди пару секунд.", ephemeral=True)
         return
     await interaction.response.defer(thinking=True)
-    history = CONVERSATIONS[interaction.user.id]
-    history.append({"role": "user", "content": вопрос})
-    async with aiohttp.ClientSession() as session:
-        answer, error = await ask_mistral(session, list(history))
-    if error:
-        history.pop()
-        await interaction.followup.send(error)
-        return
-    history.append({"role": "assistant", "content": answer})
-    await send_answer(interaction.followup, answer)
+
+    async def send(text, file=None):
+        await (interaction.followup.send(text, file=file) if file else interaction.followup.send(text))
+
+    key = (interaction.channel_id, interaction.user.id)
+    await pipeline(send, вопрос, interaction.guild, interaction.user, interaction.channel, key)
 
 
 @bot.tree.command(name="reset", description="Очистить историю диалога")
@@ -225,7 +239,9 @@ async def help_cmd(interaction: discord.Interaction):
         "Можно просто упомянуть меня через @ в сообщении.\n\n"
         "**Управление сервером** (нужно право «Управление сервером»)\n"
         "Напиши через @ обычным текстом: «создай роль Модератор с правом удалять сообщения», "
-        "«создай канал объявления», «переименуй канал чат в флудилку», «выдай Васе роль Модератор».\n"
+        "«создай канал объявления», «переименуй канал чат в флудилку», «выдай Васе роль Модератор», "
+        "«поставь тему канала общий и слоумод 10 секунд», «запрети роли Гость писать в новости». "
+        "Можно пачкой: «сделай сервер новогодним». "
         "Удаление каналов и ролей, права администратора и модерации — только после подтверждения «да».\n\n"
         "**Тикеты** (доступно всем)\n"
         "«открой тикет по оплате» — создам приватный канал, который видишь только ты и я. "
@@ -250,16 +266,114 @@ def may_run(action, member):
     return can_manage(member)
 
 
-async def run_action(message, action):
+async def run_action(guild, member, action):
     try:
-        log(f"action {json.dumps(action, ensure_ascii=False)} by {message.author} in {message.guild}")
-        return await sa.execute(message.guild, action, message.author)
+        log(f"action {json.dumps(action, ensure_ascii=False)} by {member} in {guild}")
+        return await sa.execute(guild, action, member)
     except discord.Forbidden:
         return ("Discord не дал выполнить: у меня нет нужных прав. Выдай боту «Управление каналами», "
                 "«Управление ролями» и «Управлять сервером», а мою роль подними выше изменяемых.")
     except Exception as e:
         log(f"action error: {e!r}")
         return f"Не получилось: {e}"
+
+
+async def execute_batch(channel, guild, member, actions):
+    results = []
+    async with GUILD_LOCKS[guild.id]:
+        for index, action in enumerate(actions):
+            if index:
+                await asyncio.sleep(0.4)
+            try:
+                async with channel.typing():
+                    results.append(await run_action(guild, member, action))
+            except Exception:
+                results.append(await run_action(guild, member, action))
+    return results
+
+
+def image_cd_ok(user_id):
+    now = time.time()
+    if now - IMAGE_CD.get(user_id, 0) < IMAGE_COOLDOWN:
+        return False
+    IMAGE_CD[user_id] = now
+    return True
+
+
+async def send_parts(send, text):
+    for chunk in split_text(text or ""):
+        await send(chunk)
+
+
+async def pipeline(send, text, guild, member, channel, key):
+    """Общая логика: картинка → модель → действия → ответ. send(text, file=None)."""
+    if is_draw_request(text):
+        if not image_cd_ok(member.id):
+            await send("Картинки не чаще раза в 25 секунд — экономлю бесплатные нейроны.")
+            return
+        prompt = draw_prompt(text)
+        async with channel.typing():
+            async with aiohttp.ClientSession() as session:
+                data, error = await image_gen.generate(session, API_URL, API_KEY, prompt)
+        if error:
+            log(f"image error: {error[:200]}")
+            await send(error[:300])
+            return
+        try:
+            await send(f"Готово: {prompt[:150]}",
+                       file=discord.File(io.BytesIO(data), filename=f"image.{image_gen.guess_ext(data)}"))
+        except discord.Forbidden:
+            await send("Не могу прикрепить файл: боту нужно право «Attach Files».")
+        return
+
+    history = CONVERSATIONS[member.id]
+    history.append({"role": "user", "content": text})
+    ctx = server_context(guild) if guild else ""
+    system = sa.build_prompt(text, ctx) if guild else None
+    async with channel.typing():
+        async with aiohttp.ClientSession() as session:
+            answer, error = await ask_mistral(session, list(history), system=system)
+    if error:
+        history.pop()
+        await send(error)
+        return
+
+    actions = sa.extract_actions(answer) if (guild and looks_like_command(text)) else []
+    if guild and looks_like_command(text) and not actions:
+        strict = [{"role": "user", "content": text + "\n\nВерни ТОЛЬКО JSON с действиями, без текста и списков."}]
+        async with channel.typing():
+            async with aiohttp.ClientSession() as session:
+                retry, retry_error = await ask_mistral(session, strict, system=sa.build_prompt(text, ctx))
+        if not retry_error:
+            found = sa.extract_actions(retry)
+            if found:
+                actions = found
+                answer = retry
+
+    history.append({"role": "assistant", "content": answer})
+
+    if not actions:
+        await send_parts(send, answer)
+        return
+
+    problems = [p for p in (sa.validate(a) for a in actions) if p]
+    if problems:
+        await send("Не могу выполнить: " + "; ".join(problems[:3]))
+        return
+    if any(not may_run(a, member) for a in actions):
+        await send("Менять сервер может только тот, у кого есть право «Управление сервером».")
+        return
+    if any(sa.is_dangerous(a) for a in actions):
+        PENDING[key] = {"actions": actions, "ts": time.time(), "text": text}
+        preview = "\n".join(f"• {sa.describe(a)}" for a in actions[:6])
+        more = f"\n…и ещё {len(actions) - 6}" if len(actions) > 6 else ""
+        await send(f"Собираюсь сделать {len(actions)} шт.:\n{preview}{more}\n"
+                   "Часть действий необратима. Напиши «да» или «нет» в течение 2 минут.")
+        return
+
+    LAST_ACTION[key] = {"text": text, "ts": time.time()}
+    results = await execute_batch(channel, guild, member, actions)
+    await send_parts(send, "\n".join(results))
 
 
 def take_pending(key):
@@ -323,8 +437,7 @@ async def on_message(message: discord.Message):
                 await message.reply("Менять сервер может только тот, у кого есть право «Управление сервером».")
                 return
             LAST_ACTION[key] = {"text": pending.get("text", ""), "ts": time.time()}
-            async with message.channel.typing():
-                results = [await run_action(message, a) for a in actions]
+            results = await execute_batch(message.channel, message.guild, message.author, actions)
             for chunk in split_text("\n".join(results)):
                 await message.reply(chunk)
             return
@@ -359,74 +472,11 @@ async def on_message(message: discord.Message):
         if not cooldown_ok(message.author.id):
             await message.reply("Не так быстро, подожди пару секунд.")
             return
-        if is_draw_request(text):
-            prompt = draw_prompt(text)
-            async with message.channel.typing():
-                async with aiohttp.ClientSession() as session:
-                    data, err = await image_gen.generate(session, API_URL, API_KEY, prompt)
-            if err:
-                log(f"image error: {err[:200]}")
-                await message.reply(err[:300])
-                return
-            try:
-                await message.reply(
-                    f"Готово: {prompt[:150]}",
-                    file=discord.File(io.BytesIO(data), filename=f"image.{image_gen.guess_ext(data)}"),
-                )
-            except discord.Forbidden:
-                await message.reply("Не могу прикрепить файл: боту нужно право «Attach Files».")
-            return
-        history = CONVERSATIONS[message.author.id]
-        history.append({"role": "user", "content": text})
-        ctx = server_context(message.guild) if message.guild else ""
-        system = sa.build_prompt(text, ctx) if message.guild else None
-        async with message.channel.typing():
-            async with aiohttp.ClientSession() as session:
-                answer, error = await ask_mistral(session, list(history), system=system)
-        if error:
-            history.pop()
-            await message.reply(error)
-            return
-        actions = sa.extract_actions(answer) if (message.guild and looks_like_command(text)) else []
-        if message.guild and looks_like_command(text) and not actions:
-            strict = [{"role": "user", "content": text + "\n\nВерни ТОЛЬКО JSON с действиями, без текста и списков."}]
-            async with message.channel.typing():
-                async with aiohttp.ClientSession() as session:
-                    retry, retry_error = await ask_mistral(session, strict, system=sa.build_prompt(text, ctx))
-            if not retry_error:
-                found = sa.extract_actions(retry)
-                if found:
-                    actions = found
-                    answer = retry
-        history.append({"role": "assistant", "content": answer})
-        if actions:
-            problems = [p for p in (sa.validate(a) for a in actions) if p]
-            if problems:
-                await message.reply("Не могу выполнить: " + "; ".join(problems[:3]))
-                return
-            blocked = [a for a in actions if not may_run(a, message.author)]
-            if blocked:
-                await message.reply("Менять сервер может только тот, у кого есть право «Управление сервером».")
-                return
-            if any(sa.is_dangerous(a) for a in actions):
-                PENDING[key] = {"actions": actions, "ts": time.time(), "text": text}
-                preview = "\n".join(f"• {sa.describe(a)}" for a in actions[:6])
-                more = f"\n…и ещё {len(actions) - 6}" if len(actions) > 6 else ""
-                await message.reply(
-                    f"Собираюсь сделать {len(actions)} шт.:\n{preview}{more}\n"
-                    "Часть действий необратима. Ответь (снова упомянув меня) «да» или «нет». "
-                    "Через 2 минуты отменю сам."
-                )
-                return
-            LAST_ACTION[key] = {"text": text, "ts": time.time()}
-            async with message.channel.typing():
-                results = [await run_action(message, a) for a in actions]
-            for chunk in split_text("\n".join(results)):
-                await message.reply(chunk)
-            return
-        rest = sa.strip_action(answer, None)
-        for chunk in split_text(rest or answer):
-            await message.reply(chunk)
+
+        async def send(text, file=None):
+            await (message.reply(text, file=file) if file else message.reply(text))
+
+        await pipeline(send, text, message.guild, message.author, message.channel, key)
         return
     await bot.process_commands(message)
 
