@@ -1,10 +1,12 @@
 import asyncio
+import base64
 import io
 import json
 import os
 import random
 import re
 import time
+import uuid
 from collections import defaultdict, deque
 from pathlib import Path
 
@@ -24,7 +26,10 @@ import server_actions as sa
 
 BASE = Path(__file__).resolve().parent
 LOG = BASE / "bot.log"
-CONVERSATIONS = defaultdict(lambda: deque(maxlen=12))
+CONVERSATIONS = defaultdict(lambda: deque(maxlen=8))
+CHAT_SYSTEM = ("Ты — Teiker AI, дружелюбный помощник в Discord. Отвечай по-русски, коротко и по делу. "
+               "Умеешь: общаться, отвечать на вопросы, узнавать погоду, генерировать картинки, переводить, "
+               "читать документы и ссылки, ставить напоминания, делать опросы.")
 COOLDOWNS = {}
 PENDING = {}
 PENDING_TTL = 120
@@ -34,7 +39,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-selfcmd3"
+BUILD = "2026-12-08-giga"
 
 
 def log(msg):
@@ -324,30 +329,222 @@ def image_cd_ok(user_id):
     return True
 
 
-async def ask_mistral(session, messages, system=None):
+def build_profiles():
+    profs = []
+    if API_URL and API_KEY and MODEL:
+        profs.append({"url": API_URL, "key": API_KEY, "model": MODEL})
+    for m in [x.strip() for x in os.environ.get("MODELS", "").split(",") if x.strip()]:
+        if m not in [p["model"] for p in profs]:
+            profs.append({"url": API_URL, "key": API_KEY, "model": m})
+    for i in range(1, 7):
+        u = os.environ.get(f"FALLBACK{i}_URL", "").strip()
+        k = os.environ.get(f"FALLBACK{i}_KEY", "").strip()
+        m = os.environ.get(f"FALLBACK{i}_MODEL", "").strip()
+        if u and k and m and m not in [p["model"] for p in profs]:
+            profs.append({"url": u, "key": k, "model": m})
+    ykey = os.environ.get("YANDEX_API_KEY", "").strip()
+    yfolder = os.environ.get("YANDEX_FOLDER", "").strip()
+    if ykey and yfolder:
+        profs.append({
+            "kind": "yandex",
+            "url": "https://llm.api.cloud.yandex.net/foundationModels/v1/completion",
+            "key": ykey,
+            "folder": yfolder,
+            "model": os.environ.get("YANDEX_MODEL", "yandexgpt/latest").strip(),
+        })
+    gid = os.environ.get("GIGACHAT_CLIENT_ID", "").strip()
+    gsec = os.environ.get("GIGACHAT_SECRET", "").strip()
+    if gid and gsec:
+        profs.append({
+            "kind": "gigachat",
+            "url": "https://gigachat.devices.sberbank.ru/api/v1/chat/completions",
+            "key": "",
+            "client_id": gid,
+            "secret": gsec,
+            "model": os.environ.get("GIGACHAT_MODEL", "GigaChat").strip(),
+        })
+    if os.environ.get("POLLINATIONS", "1") != "0":
+        profs.append({"url": "https://text.pollinations.ai/openai", "key": "", "model": "openai"})
+    return profs
+
+
+PROFILES = build_profiles()
+DEAD_UNTIL = {}
+
+
+def profile_key(prof):
+    return f'{prof.get("kind", "openai")}|{prof["url"]}|{prof["model"]}'
+
+
+async def call_openai(session, prof, messages, system):
     payload = {
-        "model": MODEL,
+        "model": prof["model"],
         "messages": [{"role": "system", "content": system or SYSTEM_PROMPT}] + messages,
         "temperature": 0.4,
-        "max_tokens": 1500,
+        "max_tokens": 900,
+    }
+    headers = {"Content-Type": "application/json"}
+    if prof["key"]:
+        headers["Authorization"] = "Bearer " + prof["key"]
+    async with session.post(prof["url"], json=payload, headers=headers,
+                            timeout=aiohttp.ClientTimeout(total=90)) as r:
+        body = await r.text()
+        text = ""
+        if r.status == 200:
+            try:
+                text = json.loads(body)["choices"][0]["message"]["content"].strip()
+            except Exception:
+                text = ""
+        return r.status, body, text, r.headers
+
+
+async def call_yandex(session, prof, messages, system):
+    payload = {
+        "modelUri": f'gpt://{prof["folder"]}/{prof["model"]}',
+        "completionOptions": {"stream": False, "temperature": 0.4, "maxTokens": 900},
+        "messages": [{"role": "system", "text": system or SYSTEM_PROMPT}]
+        + [{"role": m.get("role", "user"), "text": m.get("content", "")} for m in messages],
     }
     headers = {
-        "Authorization": f"Bearer {API_KEY}",
         "Content-Type": "application/json",
+        "Authorization": "Api-Key " + prof["key"],
+        "x-folder-id": prof["folder"],
     }
-    async with session.post(API_URL, json=payload, headers=headers, timeout=aiohttp.ClientTimeout(total=90)) as r:
+    async with session.post(prof["url"], json=payload, headers=headers,
+                            timeout=aiohttp.ClientTimeout(total=90)) as r:
         body = await r.text()
-        if r.status == 429:
-            return None, "Лимит запросов исчерпан. Попробуй через минуту."
+        text = ""
+        if r.status == 200:
+            try:
+                text = json.loads(body)["result"]["alternatives"][0]["message"]["text"].strip()
+            except Exception:
+                text = ""
+        return r.status, body, text, r.headers
+
+
+GIGA_TOKEN = {"value": "", "until": 0}
+
+
+async def gigachat_token(session, prof):
+    if GIGA_TOKEN["value"] and GIGA_TOKEN["until"] > time.time() + 60:
+        return GIGA_TOKEN["value"]
+    basic = os.environ.get("GIGACHAT_AUTH_KEY", "").strip()
+    if not basic:
+        raw = prof["secret"]
+        try:
+            dec = base64.b64decode(raw + "==").decode()
+            if ":" in dec and dec.split(":", 1)[0] == prof["client_id"]:
+                basic = raw
+        except Exception:
+            pass
+    if not basic:
+        basic = base64.b64encode(f'{prof["client_id"]}:{raw}'.encode()).decode()
+    headers = {
+        "Authorization": "Basic " + basic,
+        "RqUID": str(uuid.uuid4()),
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
+    data = {"scope": os.environ.get("GIGACHAT_SCOPE", "GIGACHAT_API_PERS")}
+    async with session.post("https://ngw.devices.sberbank.ru:9443/api/v2/oauth",
+                            data=data, headers=headers, ssl=False,
+                            timeout=aiohttp.ClientTimeout(total=30)) as r:
+        body = await r.text()
         if r.status != 200:
-            log(f"api {r.status} [{API_URL}] model={MODEL}: {body[:300]}")
-            return None, f"Ошибка API ({r.status}): {body[:200]}"
-        data = json.loads(body)
-    try:
-        return data["choices"][0]["message"]["content"].strip(), None
-    except Exception:
-        log(f"bad response: {body[:300]}")
-        return None, "Модель вернула пустой ответ."
+            log(f"gigachat oauth {r.status}: {body[:150]}")
+            return ""
+        try:
+            parsed = json.loads(body)
+            GIGA_TOKEN["value"] = parsed["access_token"]
+            until = parsed.get("expires_at") or 0
+            GIGA_TOKEN["until"] = until / 1000 if until > 1e11 else time.time() + 1500
+            return GIGA_TOKEN["value"]
+        except Exception:
+            return ""
+
+
+async def call_gigachat(session, prof, messages, system):
+    token = await gigachat_token(session, prof)
+    if not token:
+        return 401, "gigachat: no token", "", {}
+    payload = {
+        "model": prof["model"],
+        "messages": [{"role": "system", "content": system or SYSTEM_PROMPT}] + messages,
+        "temperature": 0.4,
+        "max_tokens": 900,
+    }
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token}
+    async with session.post(prof["url"], json=payload, headers=headers, ssl=False,
+                            timeout=aiohttp.ClientTimeout(total=90)) as r:
+        body = await r.text()
+        text = ""
+        if r.status == 200:
+            try:
+                text = json.loads(body)["choices"][0]["message"]["content"].strip()
+            except Exception:
+                text = ""
+        return r.status, body, text, r.headers
+
+
+async def call_profile(session, prof, messages, system):
+    kind = prof.get("kind", "openai")
+    if kind == "yandex":
+        return await call_yandex(session, prof, messages, system)
+    if kind == "gigachat":
+        return await call_gigachat(session, prof, messages, system)
+    return await call_openai(session, prof, messages, system)
+
+
+async def ask_mistral(session, messages, system=None):
+    now = time.time()
+    last_error = None
+    tried = 0
+    for prof in PROFILES:
+        key = profile_key(prof)
+        if DEAD_UNTIL.get(key, 0) > now:
+            continue
+        tried += 1
+        try:
+            status, body, text, headers = await call_profile(session, prof, messages, system)
+        except Exception as e:
+            log(f'exception on {prof["model"]}: {e!r}')
+            DEAD_UNTIL[key] = time.time() + 60
+            last_error = f'{prof["model"]}: не ответила'
+            continue
+
+        if status == 200 and text:
+            if prof["model"] != MODEL:
+                log(f'fallback -> {prof["model"]}')
+            return text, None
+
+        low = body.lower()[:300]
+        if status == 200 and not text:
+            DEAD_UNTIL[key] = time.time() + 60
+            log(f'empty response from {prof["model"]}')
+            last_error = f'{prof["model"]}: пустой ответ'
+            continue
+
+        if status in (402, 429) or "quota" in low or "exceeded" in low:
+            wait = 60
+            try:
+                wait = int(float(headers.get("Retry-After") or 60))
+            except Exception:
+                found = re.search(r"[Rr]etry after (\d+)", body) or re.search(r"через (\d+)", body)
+                wait = int(found.group(1)) if found else 60
+            DEAD_UNTIL[key] = time.time() + max(wait, 20)
+            log(f'{status} limit on {prof["model"]}, pause {wait}s')
+            last_error = f'{prof["model"]}: лимит, пауза {wait}с'
+        elif status in (401, 403, 404, 410) or status >= 500:
+            DEAD_UNTIL[key] = time.time() + 600
+            log(f'{status} on {prof["model"]}: {body[:200]}')
+            last_error = f'{prof["model"]}: недоступна ({status})'
+        else:
+            DEAD_UNTIL[key] = time.time() + 60
+            log(f'{status} on {prof["model"]}: {body[:200]}')
+            last_error = f'{prof["model"]}: ошибка {status}'
+
+    if tried == 0:
+        return None, "Все модели сейчас на паузе. Попробуй через пару минут."
+    return None, last_error or "Модель недоступна."
 
 
 def can_manage(member):
@@ -1489,12 +1686,17 @@ async def pipeline(send, text, guild, member, channel, key, source=None):
 
     history = CONVERSATIONS[member.id]
     history.append({"role": "user", "content": text})
-    ctx = server_context(guild) if guild else ""
-    system = sa.build_prompt(text, ctx) if guild else None
-    if guild and system:
+    system = None
+    if guild:
         if can_control(member, guild):
+            ctx = server_context(guild)
+            system = sa.build_prompt(text, ctx)
             system += "\n\nПользователь имеет права управления сервером: можешь выполнять действия."
         else:
+            system = CHAT_SYSTEM
+            rules = sa.load_rules()
+            if rules:
+                system += "\n\nПравила от владельца (соблюдай строго):\n" + rules
             system += ("\n\nУ пользователя НЕТ прав управления сервером. Не выполняй действия и не пиши "
                        "инструкции «как сделать вручную» — коротко скажи, что нужно попросить администратора. "
                        "Если спросят «что ты умеешь / что я могу» — перечисляй только доступное всем: "
@@ -1577,7 +1779,8 @@ async def on_ready():
         log(f"custom commands error: {e!r}")
     try:
         synced = await bot.tree.sync()
-        log(f"build {BUILD} | logged in as {bot.user} | commands synced: {len(synced)} | model: {MODEL} | url: {API_URL}")
+        log(f"build {BUILD} | logged in as {bot.user} | commands synced: {len(synced)} | model: {MODEL} | "
+            f"chain: {', '.join(p['model'] for p in PROFILES)}")
     except Exception as e:
         log(f"sync error: {e}")
     await apply_identity()
@@ -1650,9 +1853,10 @@ async def reset_cmd(interaction: discord.Interaction):
 @bot.tree.command(name="model", description="Показать или сменить модель")
 @app_commands.describe(название="Например @cf/meta/llama-3.3-70b-instruct-fp8-fast")
 async def model_cmd(interaction: discord.Interaction, название: str = None):
-    global MODEL
+    global MODEL, PROFILES
     if название:
         MODEL = название.strip()
+        PROFILES = build_profiles()
         log(f"model changed to {MODEL} by {interaction.user}")
         await interaction.response.send_message(f"Модель: `{MODEL}`", ephemeral=True)
     else:
