@@ -34,7 +34,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-selfcmd2"
+BUILD = "2026-12-08-selfcmd3"
 
 
 def log(msg):
@@ -1213,11 +1213,8 @@ def apply_custom_commands():
 
 async def sync_commands(guild=None):
     try:
-        if guild:
-            await bot.tree.sync(guild=guild)
-        else:
-            await bot.tree.sync()
-        log("commands synced after change")
+        synced = await bot.tree.sync()
+        log(f"commands synced: {len(synced)} -> {[c.name for c in synced][:12]}")
     except Exception as e:
         log(f"sync failed: {e!r}")
 
@@ -1239,7 +1236,7 @@ async def handle_custom_commands(send, text, guild, member):
     commands = data["commands"]
 
     if create:
-        name = create.group(1)
+        name = create.group(1).lower()
         body = (create.group(2) or "").strip(" :—-")
         if find_custom(name) or bot.tree.get_command(name):
             await send(f"Команда /{name} уже есть.")
@@ -1261,7 +1258,7 @@ async def handle_custom_commands(send, text, guild, member):
         return True
 
     if rename:
-        old, new = rename.group(1), rename.group(2)
+        old, new = rename.group(1).lower(), rename.group(2).lower()
         entry = find_custom(old)
         if entry:
             entry["name"] = new
@@ -1289,7 +1286,7 @@ async def handle_custom_commands(send, text, guild, member):
         return True
 
     if delete:
-        name = delete.group(1)
+        name = delete.group(1).lower()
         before = len(commands)
         data["commands"] = [c for c in commands if c.get("name", "").lower() != name.lower()]
         bot.tree.remove_command(name)
@@ -1302,7 +1299,7 @@ async def handle_custom_commands(send, text, guild, member):
         return True
 
     if restore:
-        name = restore.group(1)
+        name = restore.group(1).lower()
         if name in data.get("hidden", []):
             data["hidden"].remove(name)
             save_custom(data)
