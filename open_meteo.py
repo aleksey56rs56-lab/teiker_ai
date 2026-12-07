@@ -96,7 +96,7 @@ async def geocode(session, city):
     }
 
 
-async def current_weather(session, city):
+async def weather_data(session, city):
     place = await geocode(session, city)
     if not place:
         return None, f"Не нашёл город «{city}». Напиши название без ошибки, например: «погода в Пскове»."
@@ -119,31 +119,49 @@ async def current_weather(session, city):
     if not cur:
         return None, "Сервис погоды не вернул данные."
 
-    def num(value, digits=0):
-        if value is None:
-            return "—"
-        x = round(float(value), digits)
-        if abs(x) < 0.5:
-            x = 0.0
-        text = f"{x:.{digits}f}"
-        if "." in text:
-            text = text.rstrip("0").rstrip(".")
-        return text
-
     code = cur.get("weather_code")
-    desc = WEATHER_RU.get(code, "без описания")
-    temp = num(cur.get("temperature_2m"))
-    feels = num(cur.get("apparent_temperature"))
-    wind = num(cur.get("wind_speed_10m"))
-    precip = num(cur.get("precipitation"), 1)
-    tmax = num((daily.get("temperature_2m_max") or [None])[0])
-    tmin = num((daily.get("temperature_2m_min") or [None])[0])
-    prob = (daily.get("precipitation_probability_max") or [None])[0]
+    return {
+        "city": place["name"],
+        "country": place.get("country") or "",
+        "temp": cur.get("temperature_2m"),
+        "feels": cur.get("apparent_temperature"),
+        "desc": WEATHER_RU.get(code, "без описания"),
+        "wind": cur.get("wind_speed_10m"),
+        "precip": cur.get("precipitation"),
+        "tmax": (daily.get("temperature_2m_max") or [None])[0],
+        "tmin": (daily.get("temperature_2m_min") or [None])[0],
+        "prob": (daily.get("precipitation_probability_max") or [None])[0],
+    }, None
 
-    where = place["name"] + (f", {place['country']}" if place.get("country") else "")
-    return (
-        f"**{where}** — сейчас {temp} °C, ощущается как {feels} °C, {desc}.\n"
-        f"Ветер {wind} м/с, осадки за час {precip} мм.\n"
-        f"Сегодня от {tmin} до {tmax} °C"
-        + (f", вероятность осадков до {num(prob)}%." if prob is not None else ".")
-    ), None
+
+def _num(value, digits=0):
+    if value is None:
+        return "—"
+    x = round(float(value), digits)
+    if abs(x) < 0.5:
+        x = 0.0
+    text = f"{x:.{digits}f}"
+    if "." in text:
+        text = text.rstrip("0").rstrip(".")
+    return text
+
+
+def format_weather(data):
+    where = data["city"] + (f", {data['country']}" if data.get("country") else "")
+    report = (
+        f"**{where}** — сейчас {_num(data['temp'])} °C, ощущается как {_num(data['feels'])} °C, {data['desc']}.\n"
+        f"Ветер {_num(data['wind'])} м/с, осадки за час {_num(data['precip'], 1)} мм.\n"
+        f"Сегодня от {_num(data['tmin'])} до {_num(data['tmax'])} °C"
+    )
+    if data.get("prob") is not None:
+        report += f", вероятность осадков до {_num(data['prob'])}%."
+    else:
+        report += "."
+    return report
+
+
+async def current_weather(session, city):
+    data, error = await weather_data(session, city)
+    if error:
+        return None, error
+    return format_weather(data), None
