@@ -11,6 +11,8 @@ import aiohttp
 
 BASE = Path(__file__).resolve().parent
 REMIND_FILE = BASE / "reminders.json"
+GIVEAWAY_FILE = BASE / "giveaways.json"
+AUTOPOST_FILE = BASE / "autoposts.json"
 
 CBR_URL = "https://www.cbr-xml-daily.ru/daily_json.js"
 
@@ -195,3 +197,109 @@ def roll_dice(text):
     if count == 1:
         return f"Кубик: {rolls[0]}"
     return f"Кубики: {rolls} (сумма {sum(rolls)})"
+
+
+def load_list(path):
+    try:
+        if path.exists():
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, list) else []
+    except Exception:
+        pass
+    return []
+
+
+def save_list(path, items):
+    try:
+        path.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception:
+        pass
+
+
+def read_document(raw, filename, limit=18000):
+    """Текст из PDF/DOCX/TXT. Возвращает (текст, ошибка)."""
+    import io
+
+    name = (filename or "").lower()
+    try:
+        if name.endswith(".pdf"):
+            from PyPDF2 import PdfReader
+
+            reader = PdfReader(io.BytesIO(raw))
+            chunks = []
+            for page in reader.pages[:40]:
+                try:
+                    chunks.append(page.extract_text() or "")
+                except Exception:
+                    continue
+            text = "\n".join(chunks)
+        elif name.endswith(".docx"):
+            import docx
+
+            document = docx.Document(io.BytesIO(raw))
+            parts = [p.text for p in document.paragraphs if p.text.strip()]
+            for table in document.tables:
+                for row in table.rows:
+                    parts.append(" | ".join(cell.text.strip() for cell in row.cells))
+            text = "\n".join(parts)
+        elif name.endswith((".txt", ".md", ".csv", ".log")):
+            text = raw.decode("utf-8", "ignore")
+        else:
+            return None, f"Формат {name or 'без расширения'} не поддерживаю. Умею PDF, DOCX, TXT."
+    except Exception as e:
+        return None, f"Не смог прочитать файл: {e}"
+    text = re.sub(r"[ \t]+", " ", text).strip()
+    if not text:
+        return None, "В файле нет текста (возможно, это скан или картинки)."
+    return text[:limit], None
+
+
+def format_discord(text):
+    """Приводит markdown модели к тому, что Discord реально красиво показывает."""
+    if not text:
+        return text
+    lines = text.replace("\r\n", "\n").split("\n")
+    out = []
+    table = []
+
+    def flush_table():
+        if not table:
+            return
+        rows = [row for row in table if row.strip()]
+        clean = []
+        for row in rows:
+            cells = [c.strip() for c in row.strip().strip("|").split("|")]
+            if all(re.fullmatch(r":?-{2,}:?", c) for c in cells if c):
+                continue
+            clean.append(cells)
+        if clean:
+            width = len(clean[0]) if clean else 0
+            widths = [0] * width
+            for cells in clean:
+                for i, cell in enumerate(cells[:width]):
+                    widths[i] = max(widths[i], len(cell))
+            block = []
+            for cells in clean:
+                block.append(" | ".join((cells[i] if i < len(cells) else "").ljust(widths[i])
+                                         for i in range(width)))
+            out.append("```\n" + "\n".join(block) + "\n```")
+        table.clear()
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("|") and stripped.endswith("|"):
+            table.append(line)
+            continue
+        flush_table()
+        if re.match(r"^#{1,6}\s+", stripped):
+            title = re.sub(r"^#{1,6}\s+", "", stripped).strip()
+            out.append(f"**{title}**")
+        elif stripped in ("---", "***", "___"):
+            out.append("—" * 12)
+        else:
+            out.append(line.rstrip())
+    flush_table()
+
+    text = "\n".join(out)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
