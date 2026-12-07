@@ -39,7 +39,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-giga"
+BUILD = "2026-12-08-gigaroute"
 
 
 def log(msg):
@@ -171,6 +171,111 @@ INVENT_THEMES = [
 
 def is_auto(value):
     return (value or "").strip().lower() in AUTO_VALUES
+
+
+PRESENCE_FILE = extras.storage_path("presence.json")
+STATUSES = {"online": discord.Status.online, "idle": discord.Status.idle,
+            "dnd": discord.Status.dnd, "invisible": discord.Status.invisible}
+PRESENCE_RE = re.compile(
+    r"(?:поставь|смени|измени|установи|поменяй)\s+(?:себе\s+)?(?:статус|активность)(?:\s+на)?\s*[:\-—]?\s*(.+)",
+    re.IGNORECASE)
+PRESENCE_RESET_RE = re.compile(
+    r"(?:убери|сбрось|очисти|удали|верни)\s+(?:себе\s+)?(?:статус|активность)", re.IGNORECASE)
+
+
+def load_presence():
+    try:
+        if PRESENCE_FILE.exists():
+            return json.loads(PRESENCE_FILE.read_text(encoding="utf-8"))
+    except Exception as e:
+        log(f"presence read error: {e!r}")
+    return {}
+
+
+def save_presence(data):
+    try:
+        PRESENCE_FILE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    except Exception as e:
+        log(f"presence write error: {e!r}")
+
+
+def parse_presence(raw):
+    text = raw.strip().strip('«»"').strip()
+    kind = "custom"
+    m = re.search(r"(?:играет|играю|играть)\s+в\s+(.+)", text, re.IGNORECASE)
+    if m:
+        kind, text = "playing", m.group(1)
+    else:
+        m = re.search(r"(?:смотрит|смотрю|смотреть)\s+(.+)", text, re.IGNORECASE)
+        if m:
+            kind, text = "watching", m.group(1)
+        else:
+            m = re.search(r"(?:слушает|слушаю|слушать)\s+(.+)", text, re.IGNORECASE)
+            if m:
+                kind, text = "listening", m.group(1)
+    status = None
+    for pat, name in ((r"невид\w*|офлайн\w*|оффлайн\w*", "invisible"),
+                      (r"не\s*беспокоить\w*|\bdnd\b", "dnd"),
+                      (r"отош\w*|неактив\w*|\bidle\b", "idle"),
+                      (r"\bонлайн\b|\bonline\b", "online")):
+        if re.search(pat, text, re.IGNORECASE):
+            status = name
+            text = re.sub(pat, "", text, flags=re.IGNORECASE)
+            break
+    text = re.sub(r"\s+", " ", text).strip(" :-,.—")
+    return status, (text or None), kind
+
+
+def make_activity(kind, name):
+    if kind == "playing":
+        return discord.Game(name=name)
+    if kind == "watching":
+        return discord.Activity(type=discord.ActivityType.watching, name=name)
+    if kind == "listening":
+        return discord.Activity(type=discord.ActivityType.listening, name=name)
+    return discord.CustomActivity(name=name)
+
+
+async def apply_presence():
+    data = load_presence()
+    status = STATUSES.get(data.get("status", "online"), discord.Status.online)
+    text = data.get("text") or "/ask — спросить нейросеть"
+    activity = make_activity(data.get("kind", "custom"), text)
+    try:
+        await bot.change_presence(status=status, activity=activity)
+    except Exception as e:
+        log(f"presence error: {e!r}")
+
+
+async def handle_presence(send, text, member):
+    if not is_bot_owner(member):
+        if PRESENCE_RE.search(text) or PRESENCE_RESET_RE.search(text):
+            await send("Менять мой статус может только владелец.")
+            return True
+        return False
+    if PRESENCE_RESET_RE.search(text) and not PRESENCE_RE.search(text):
+        save_presence({})
+        await apply_presence()
+        await send("Статус сбросил, вернул стандартный.")
+        return True
+    m = PRESENCE_RE.search(text)
+    if not m:
+        return False
+    status, activity_text, kind = parse_presence(m.group(1))
+    if not status and not activity_text:
+        await send("Не понял. Пример: «поставь статус: играет в шахматы» или «статус не беспокоить».")
+        return True
+    data = load_presence()
+    if status:
+        data["status"] = status
+    if activity_text:
+        data["text"] = activity_text
+        data["kind"] = kind
+    save_presence(data)
+    await apply_presence()
+    shown = activity_text or "без текста"
+    await send(f"Готово: статус «{data.get('status', 'online')}», активность — {shown}.")
+    return True
 
 
 def load_profiles():
@@ -462,12 +567,30 @@ async def gigachat_token(session, prof):
             return ""
 
 
-async def call_gigachat(session, prof, messages, system):
-    token = await gigachat_token(session, prof)
-    if not token:
-        return 401, "gigachat: no token", "", {}
+COMPLEX_RE = re.compile(
+    r"(код|программ|скрипт|функци|класс|алгоритм|анализ|исследован|реферат|эссе|сочинени|"
+    r"докаж|доказательств|уравнени|матем|подробно|пошагово|инструкц|рассчит|переведи|объясни)",
+    re.IGNORECASE)
+
+
+def pick_giga_model(prof, messages):
+    if os.environ.get("GIGACHAT_AUTO", "1") == "0":
+        return prof["model"]
+    text = ""
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            text = (m.get("content") or "")[:4000]
+            break
+    if len(text) > 1200:
+        return os.environ.get("GIGACHAT_MODEL_TOP", "GigaChat-Max").strip() or prof["model"]
+    if len(text) > 350 or COMPLEX_RE.search(text):
+        return os.environ.get("GIGACHAT_MODEL_SMART", "GigaChat-Pro").strip() or prof["model"]
+    return prof["model"]
+
+
+async def giga_request(session, prof, model, messages, system, token):
     payload = {
-        "model": prof["model"],
+        "model": model,
         "messages": [{"role": "system", "content": system or SYSTEM_PROMPT}] + messages,
         "temperature": 0.4,
         "max_tokens": 900,
@@ -483,6 +606,26 @@ async def call_gigachat(session, prof, messages, system):
             except Exception:
                 text = ""
         return r.status, body, text, r.headers
+
+
+async def call_gigachat(session, prof, messages, system):
+    token = await gigachat_token(session, prof)
+    if not token:
+        return 401, "gigachat: no token", "", {}
+    model = pick_giga_model(prof, messages)
+    status, body, text, headers = await giga_request(session, prof, model, messages, system, token)
+    if status == 401:
+        GIGA_TOKEN["value"] = ""
+        token = await gigachat_token(session, prof)
+        if token:
+            status, body, text, headers = await giga_request(session, prof, model, messages, system, token)
+    if status != 200 and model != prof["model"]:
+        log(f'gigachat {model} -> {status}, retry {prof["model"]}')
+        status, body, text, headers = await giga_request(
+            session, prof, prof["model"], messages, system, token)
+    if status == 200 and text and model != prof["model"]:
+        log(f"gigachat used {model}")
+    return status, body, text, headers
 
 
 async def call_profile(session, prof, messages, system):
@@ -1790,7 +1933,7 @@ async def on_ready():
         bot.giveaway_task = bot.loop.create_task(giveaway_loop())
         bot.autopost_task = bot.loop.create_task(autopost_loop())
         log("background tasks started")
-    await bot.change_presence(activity=discord.CustomActivity(name="/ask — спросить нейросеть"))
+    await apply_presence()
 
 
 @bot.tree.command(name="ask", description="Задать вопрос нейросети или задание боту")
@@ -1870,6 +2013,8 @@ async def help_cmd(interaction: discord.Interaction):
         "`/ask вопрос` — спросить нейросеть или дать задание\n"
         "`/reset` — забыть историю диалога\n"
         "`/model` — текущая модель, `/model название` — сменить\n"
+        "«поставь статус: играет в шахматы», «статус не беспокоить», «убери статус» — "
+        "смена моего статуса (только владелец)\n"
         "Можно просто упомянуть меня через @ в сообщении.\n\n"
         "**Управление сервером** (нужно право «Управление сервером»)\n"
         "Напиши через @ обычным текстом: «создай роль Модератор с правом удалять сообщения», "
@@ -1987,6 +2132,8 @@ async def on_message(message: discord.Message):
             await message.reply(content=text, file=file, embed=embed)
 
         try:
+            if await handle_presence(send, text, message.author):
+                return
             if await handle_document(send, message.channel, message):
                 return
             await pipeline(send, text, message.guild, message.author, message.channel, key, source=message)
