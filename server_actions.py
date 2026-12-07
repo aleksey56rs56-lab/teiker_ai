@@ -450,7 +450,9 @@ mention_everyone, connect, speak, move_members, mute_members, deafen_members, at
 add_reactions, priority_speaker, stream, create_instant_invite, manage_nicknames, manage_webhooks.
 
 Правила:
+- Никогда не пиши планов и списков словами вместо JSON: если просят делать — сразу JSON.
 - Названия бери ровно как сказал пользователь, не придумывай свои.
+- Для существующих каналов и ролей бери имена из списка «Текущее состояние сервера».
 - Если просят открыть тикет, создать приватный канал для личного общения, «хочу поговорить отдельно» —
   это create_ticket: в name кратко тема из просьбы (2-3 слова), category оставь «Тикеты»,
   support_role указывай только если человек назвал роль поддержки.
@@ -547,8 +549,10 @@ def select_lessons(text, limit=6):
     return picked
 
 
-def build_prompt(user_text="", max_chars=7000):
+def build_prompt(user_text="", context="", max_chars=8000):
     parts = [AGENT_PROMPT]
+    if context:
+        parts.append("Текущее состояние сервера (используй ТОЧНО эти имена при переименовании и правах):\n" + context)
     rules = load_rules()
     if rules:
         parts.append("Правила от владельца (соблюдай строго):\n" + rules)
