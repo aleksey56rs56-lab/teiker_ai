@@ -1073,7 +1073,11 @@ async def pipeline(send, text, guild, member, channel, key):
                     data, error = await open_meteo.weather_data(session, city)
                 except AttributeError:
                     report, error = await open_meteo.current_weather(session, city)
-                    await send(error or report)
+                    if error:
+                        await send(error)
+                        return
+                    embed = discord.Embed(title="Погода", description=report, colour=0x6366F1)
+                    await send(embed=embed)
                     return
         if error:
             await send(error)
@@ -1237,8 +1241,12 @@ async def ask_cmd(interaction: discord.Interaction, вопрос: str):
 
 @bot.tree.command(name="version", description="Версия сборки бота")
 async def version_cmd(interaction: discord.Interaction):
+    new_weather = hasattr(open_meteo, "weather_data")
     await interaction.response.send_message(
-        f"Сборка: `{BUILD}`\nКарточки: {'да' if cards else 'нет (нет pillow)'}", ephemeral=True
+        f"Сборка: `{BUILD}`\n"
+        f"Карточки: {'да' if cards else 'нет (нет pillow)'}\n"
+        f"open_meteo: {'новый' if new_weather else 'старый — залей open_meteo.py'}",
+        ephemeral=True,
     )
 
 
