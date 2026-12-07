@@ -28,6 +28,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
+BUILD = "2026-12-07-weather2"
 
 
 def log(msg):
@@ -61,7 +62,6 @@ TOKEN = os.environ.get("DISCORD_TOKEN", "").strip()
 API_KEY = (os.environ.get("API_KEY") or os.environ.get("MISTRAL_API_KEY", "")).strip()
 MODEL = os.environ.get("MODEL", "mistral-small-latest").strip()
 API_URL = os.environ.get("API_URL", "https://api.mistral.ai/v1/chat/completions").strip()
-BUILD = "2026-12-07-weather"
 SYSTEM_PROMPT = os.environ.get(
     "SYSTEM_PROMPT",
     "Ты дружелюбный помощник в Discord. Отвечай по-русски, по делу и без воды. "
@@ -102,6 +102,12 @@ DRAW_VERB_RE = re.compile(
 DRAW_OBJECT_RE = re.compile(r"(картинк|изображени|пикчу|рисунок|иллюстрац)", re.IGNORECASE)
 DRAW_STRONG_RE = re.compile(r"(логотип|лого\b|аватарк|баннер|обои|постер|наклейк|обложк|арт\b|арт-)", re.IGNORECASE)
 SERVER_WORD_RE = re.compile(r"(канал|роль|категор|сервер)", re.IGNORECASE)
+DRAW_CLEAN_RE = re.compile(
+    r"^(?:\s*(?:нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|нарисуем|"
+    r"сделай|сделайте|создай|создайте|пожалуйста|мне|нужен|нужна|нужно|хочу|давай)\b[\s,:.!—-]*)+",
+    re.IGNORECASE,
+)
+
 WEATHER_RE = re.compile(r"(погод|прогноз|температур|градус)", re.IGNORECASE)
 WEATHER_EXTRA_RE = re.compile(r"(дожд|снегопад|ветер|мороз|холодно|жарко|тепло|прохладно)", re.IGNORECASE)
 WEATHER_NEGATIVE_RE = re.compile(
@@ -110,62 +116,27 @@ WEATHER_NEGATIVE_RE = re.compile(
 WEATHER_QUESTION_RE = re.compile(
     r"(как(ая|ой|ое|ие)|сколько|что|будет|сейчас|сегодня|завтра|на\s+улице|\?)", re.IGNORECASE
 )
+CITY_TOKEN = r"[а-яёa-z][а-яёa-z\-]{2,}"
 CITY_IN_RE = re.compile(
-    r"\bв\s+(?:городе\s+|г\.\s*|пос[её]лке\s+|селе\s+|деревне\s+|пгт\s+)?"
-    r"([А-ЯЁA-Z][\w\-]{2,}(?:\s+[А-ЯЁA-Z][\w\-]{2,})?)",
-    re.UNICODE,
+    r"\bв\s+(?:(?:городе|г\.|пос[её]лке|селе|деревне|пгт|районе|области|крае|центре)\s+)?"
+    rf"({CITY_TOKEN})(?:\s+({CITY_TOKEN}))?",
+    re.IGNORECASE,
 )
 CITY_STOP = {"погода", "прогноз", "сегодня", "завтра", "сейчас", "какая", "какой", "скажи",
-             "город", "городе", "пскове", "москве", "температура", "градусов", "будет"}
+             "город", "городе", "температура", "градусов", "будет", "улице", "районе",
+             "области", "крае", "центре", "селе", "деревне", "поселке", "пгт"}
+NO_SECOND = {"на", "за", "по", "у", "не", "и", "а", "с", "к", "о", "об", "от", "до", "для",
+             "при", "из", "под", "над", "или", "что", "как", "это", "сейчас", "сегодня",
+             "завтра", "послезавтра", "ночью", "утром", "днем", "днём", "вечером", "будет",
+             "тепло", "холодно", "жарко", "мороз"}
 
-
-def is_weather_request(text):
-    text = text or ""
-    if WEATHER_NEGATIVE_RE.search(text):
-        return False
-    if WEATHER_RE.search(text):
-        if extract_city(text):
-            return True
-        if WEATHER_QUESTION_RE.search(text):
-            return True
-        return text.strip().lower() in ("погода", "погода?", "прогноз", "прогноз?")
-    if WEATHER_EXTRA_RE.search(text):
-        return extract_city(text) is not None
-    return False
-
-
-def extract_city(text):
-    text = text or ""
-    match = CITY_IN_RE.search(text)
-    if match:
-        return match.group(1).strip("«»\"',.!?")
-    match = re.search(r"(?:погод\w*|прогноз\w*)[^.!?]*?\b([А-ЯЁA-Z][а-яёa-z\-]{2,})", text, re.UNICODE)
-    if match and match.group(1).lower() not in CITY_STOP:
-        return match.group(1).strip("«»\"',.!?")
-    for word in re.findall(r"[А-ЯЁA-Z][а-яёa-z\-]{2,}", text):
-        if word.lower() not in CITY_STOP:
-            return word
-    return None
 BOT_CREATE_RE = re.compile(
     r"(?:созда|сдела|запусти|подними|добав|нужен|хочу)\w*\s+(?:мне\s+)?(?:ещ[её]\s+|нов\w+\s+)*бот\w*",
     re.IGNORECASE,
 )
 
-
-def is_bot_creation_request(text):
-    text = text or ""
-    if not BOT_CREATE_RE.search(text):
-        return False
-    if re.search(r"(роль\s+бота|бота\s+роль|канал\s+бота)", text, re.IGNORECASE):
-        return False
-    return True
-DRAW_CLEAN_RE = re.compile(
-    r"^(?:\s*(?:нарисуй|нарисуйте|сгенерируй|сгенерируйте|изобрази|изобразите|нарисуем|"
-    r"сделай|сделайте|создай|создайте|пожалуйста|мне|нужен|нужна|нужно|хочу|давай)\b[\s,:.!—-]*)+",
-    re.IGNORECASE,
-)
-
-IDENTITY_NAME_RE = re.compile(    r"(?:смени|поменяй|измени|поставь|обнови)\s+(?:себе\s+)?(?:имя|ник)\s*(?:на|—|-|:)?\s*[«\"']?([^»\"'\n,;.!?]+)",
+IDENTITY_NAME_RE = re.compile(
+    r"(?:смени|поменяй|измени|поставь|обнови)\s+(?:себе\s+)?(?:имя|ник)\s*(?:на|—|-|:)?\s*[«\"']?([^»\"'\n,;.!?]+)",
     re.IGNORECASE,
 )
 IDENTITY_ALT_NAME_RE = re.compile(
@@ -177,6 +148,37 @@ IDENTITY_AVATAR_RE = re.compile(
     r"(?:аватарк[уи]|аватар|аву)\b(.*)$",
     re.IGNORECASE | re.DOTALL,
 )
+
+AUTO_VALUES = ("авто", "auto", "рандом", "random", "сам")
+PROFILE_FILE = BASE / "profiles.json"
+FALLBACK_NAMES = ["Люмен", "Астра", "Нова", "Кобальт", "Феникс", "Скай", "Эхо", "Вектор", "Орион", "Нимбус"]
+INVENT_THEMES = [
+    "космос и звёзды", "зима и снег", "огонь и искры", "лес и тишина", "ночь и неон",
+    "музыка и ритм", "код и данные", "море и глубина", "драконы", "городские огни",
+]
+
+
+def is_auto(value):
+    return (value or "").strip().lower() in AUTO_VALUES
+
+
+def load_profiles():
+    try:
+        if PROFILE_FILE.exists():
+            data = json.loads(PROFILE_FILE.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+    except Exception as e:
+        log(f"profiles read error: {e!r}")
+    return {}
+
+
+def save_profile(user_id, data):
+    try:
+        profiles = load_profiles()
+        profiles[str(user_id)] = data
+        PROFILE_FILE.write_text(json.dumps(profiles, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception as e:
+        log(f"profiles write error: {e!r}")
 
 
 def looks_like_command(text):
@@ -201,6 +203,47 @@ def is_draw_request(text):
 def draw_prompt(text):
     out = DRAW_CLEAN_RE.sub("", text or "").strip()
     return out or text
+
+
+def is_weather_request(text):
+    text = text or ""
+    if WEATHER_NEGATIVE_RE.search(text):
+        return False
+    if WEATHER_RE.search(text):
+        if extract_city(text):
+            return True
+        if WEATHER_QUESTION_RE.search(text):
+            return True
+        return text.strip().lower() in ("погода", "погода?", "прогноз", "прогноз?")
+    if WEATHER_EXTRA_RE.search(text):
+        return extract_city(text) is not None
+    return False
+
+
+def extract_city(text):
+    text = text or ""
+    for match in CITY_IN_RE.finditer(text):
+        first = match.group(1)
+        if first.lower() in CITY_STOP:
+            continue
+        words = [first]
+        second = match.group(2)
+        if second and second.lower() not in CITY_STOP and second.lower() not in NO_SECOND:
+            words.append(second)
+        return " ".join(words).strip("«»\"',.!?")
+    match = re.search(rf"(?:погод\w*|прогноз\w*)[^.!?]*?\b({CITY_TOKEN})", text, re.IGNORECASE)
+    if match and match.group(1).lower() not in CITY_STOP:
+        return match.group(1).strip("«»\"',.!?")
+    return None
+
+
+def is_bot_creation_request(text):
+    text = text or ""
+    if not BOT_CREATE_RE.search(text):
+        return False
+    if re.search(r"(роль\s+бота|бота\s+роль|канал\s+бота)", text, re.IGNORECASE):
+        return False
+    return True
 
 
 def _clean_name(value):
@@ -377,40 +420,6 @@ def ticket_owner_id(channel):
         return None
 
 
-AUTO_VALUES = ("авто", "auto", "рандом", "random", "сам")
-PROFILE_FILE = BASE / "profiles.json"
-FALLBACK_NAMES = ["Люмен", "Астра", "Нова", "Кобальт", "Феникс", "Скай", "Эхо", "Вектор", "Орион", "Нимбус"]
-
-
-def is_auto(value):
-    return (value or "").strip().lower() in AUTO_VALUES
-
-
-def load_profiles():
-    try:
-        if PROFILE_FILE.exists():
-            data = json.loads(PROFILE_FILE.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-    except Exception as e:
-        log(f"profiles read error: {e!r}")
-    return {}
-
-
-def save_profile(user_id, data):
-    try:
-        profiles = load_profiles()
-        profiles[str(user_id)] = data
-        PROFILE_FILE.write_text(json.dumps(profiles, ensure_ascii=False, indent=1), encoding="utf-8")
-    except Exception as e:
-        log(f"profiles write error: {e!r}")
-
-
-INVENT_THEMES = [
-    "космос и звёзды", "зима и снег", "огонь и искры", "лес и тишина", "ночь и неон",
-    "музыка и ритм", "код и данные", "море и глубина", "драконы", "городские огни",
-]
-
-
 async def invent_name(taken=()):
     import random
 
@@ -442,8 +451,10 @@ async def invent_name(taken=()):
 
 
 async def invent_avatar(user_id, name):
-    prompt = (f"аватарка для Discord-бота по имени {name}: круглый значок, "
-              "чистые формы, тёмный фон, современный стиль")
+    prompt = (
+        f"аватарка для Discord-бота по имени {name}: круглый значок, "
+        "чистые формы, тёмный фон, современный стиль"
+    )
     try:
         async with aiohttp.ClientSession() as session:
             data, error = await image_gen.generate(session, API_URL, API_KEY, prompt)
@@ -477,9 +488,12 @@ async def apply_identity():
         log(f"identity from profile: {saved.get('name')}")
         return
 
-    name = None if auto_name else BOT_NAME
-    avatar = None if auto_avatar else BOT_AVATAR
-
+    name = None
+    avatar = None
+    if explicit_name:
+        name = BOT_NAME
+    if explicit_avatar:
+        avatar = BOT_AVATAR
     if auto_name:
         taken = {item.get("name", "") for item in profiles.values()}
         name = await invent_name(taken)
@@ -488,9 +502,14 @@ async def apply_identity():
         avatar = await invent_avatar(bot.user.id, name or bot.user.name)
         log(f"invented avatar: {avatar}")
 
-    applied = {"name": name or saved.get("name") or bot.user.name,
-               "avatar": avatar or saved.get("avatar") or "",
-               "avatar_hash": saved.get("avatar_hash", "")}
+    if not name and not avatar:
+        return
+
+    applied = {
+        "name": name or saved.get("name") or bot.user.name,
+        "avatar": avatar or saved.get("avatar") or "",
+        "avatar_hash": saved.get("avatar_hash", ""),
+    }
     if name and bot.user.name != name:
         try:
             await bot.user.edit(username=name)
@@ -519,7 +538,7 @@ async def apply_identity():
 
 async def change_identity(send, channel, name=None, prompt=None):
     if IDENTITY_LOCK:
-        await send("Моё имя и аватарка зафиксированы владельцем — менять их я не буду." )
+        await send("Моё имя и аватарка зафиксированы владельцем — менять их я не буду.")
         return
     done = []
     if prompt:
@@ -546,18 +565,21 @@ async def change_identity(send, channel, name=None, prompt=None):
         await send("Не понял, какое имя или аватарку поставить.")
 
 
+BOT_CREATE_TEXT = (
+    "Discord не даёт создавать ботов через API — приложение и токен только вручную.\n"
+    "Как это делается:\n"
+    "1. discord.com/developers/applications → New Application.\n"
+    "2. Слева Bot → Reset Token → Copy. Там же включи Message Content и Server Members Intent.\n"
+    "3. Пригласи его на сервер через OAuth2 → URL Generator (scopes bot + applications.commands).\n"
+    "4. Впиши строку в bots.txt: `| токен | |` — имя и аватарку он придумает сам.\n"
+    "5. Запусти multibot.bat — новый бот поднимется вместе с остальными.\n"
+    "Создать его за тебя я не могу: токен выдаёт только портал. Как будешь с токеном — помогу настроить."
+)
+
+
 async def pipeline(send, text, guild, member, channel, key):
     if is_bot_creation_request(text):
-        await send(
-            "Discord не даёт создавать ботов через API — приложение и токен только вручную.\n"
-            "Как это делается:\n"
-            "1. discord.com/developers/applications → New Application.\n"
-            "2. Слева Bot → Reset Token → Copy. Там же включи Message Content и Server Members Intent.\n"
-            "3. Пригласи его на сервер через OAuth2 → URL Generator (scopes bot + applications.commands).\n"
-            "4. Впиши строку в bots.txt: `| токен | |` — имя и аватарку он придумает сам.\n"
-            "5. Запусти multibot.bat — новый бот поднимется вместе с остальными.\n"
-            "Создать его за тебя я не могу: токен выдаёт только портал. Как будешь с токеном — помогу настроить."
-        )
+        await send(BOT_CREATE_TEXT)
         return
 
     identity = parse_identity(text)
@@ -735,9 +757,9 @@ async def help_cmd(interaction: discord.Interaction):
         "**Картинки** (доступно всем)\n"
         "«нарисуй кота в снегу», «сделай логотип для сервера» — пришлю картинку (Flux Schnell, бесплатно).\n\n"
         "**Погода** (доступно всем)\n"
-        "«какая погода в Пскове», «погода в Москве» — реальные данные (Open-Meteo, без ключа).\n\n"
+        "«какая погода в пскове», «погода в москве» — реальные данные (Open-Meteo, без ключа).\n\n"
         "**Моё имя и аватарка**\n"
-        "«поставь себе имя Астра и аватарку лисы» — сменю себе профиль (лимиты Discord: имя ~2 раза в час).\n\n"
+        "Профиль зафиксирован владельцем: сам я его не меняю.\n\n"
         "**Обучение**\n"
         "«запомни: не создавай роль без слова создай» — правило попадёт в промпт.\n"
         "Если я сделал лишнее и ты напишешь «я не просил» — запомню, что на такую фразу действовать нельзя.",
@@ -817,6 +839,7 @@ async def on_message(message: discord.Message):
             await pipeline(send, text, message.guild, message.author, message.channel, key)
         except Exception:
             import traceback
+
             log("message crash: " + traceback.format_exc())
             try:
                 await message.reply("Внутренняя ошибка, записал в лог.")
