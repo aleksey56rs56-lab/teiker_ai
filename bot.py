@@ -61,6 +61,7 @@ TOKEN = os.environ.get("DISCORD_TOKEN", "").strip()
 API_KEY = (os.environ.get("API_KEY") or os.environ.get("MISTRAL_API_KEY", "")).strip()
 MODEL = os.environ.get("MODEL", "mistral-small-latest").strip()
 API_URL = os.environ.get("API_URL", "https://api.mistral.ai/v1/chat/completions").strip()
+BUILD = "2026-12-07-weather"
 SYSTEM_PROMPT = os.environ.get(
     "SYSTEM_PROMPT",
     "Ты дружелюбный помощник в Discord. Отвечай по-русски, по делу и без воды. "
@@ -102,7 +103,10 @@ DRAW_OBJECT_RE = re.compile(r"(картинк|изображени|пикчу|р
 DRAW_STRONG_RE = re.compile(r"(логотип|лого\b|аватарк|баннер|обои|постер|наклейк|обложк|арт\b|арт-)", re.IGNORECASE)
 SERVER_WORD_RE = re.compile(r"(канал|роль|категор|сервер)", re.IGNORECASE)
 WEATHER_RE = re.compile(r"(погод|прогноз|температур|градус|дожд|снегопад|ветер|жарко|холодно|мороз)", re.IGNORECASE)
-CITY_IN_RE = re.compile(r"\bв\s+([А-ЯЁA-Z][\w\-]{2,})", re.UNICODE)
+CITY_IN_RE = re.compile(
+    r"\bв\s+(?:городе\s+|г\.\s*|пос[её]лке\s+|селе\s+|деревне\s+|пгт\s+)?([А-ЯЁA-Z][\w\-]{2,})",
+    re.UNICODE,
+)
 
 
 def is_weather_request(text):
@@ -113,8 +117,12 @@ def extract_city(text):
     match = CITY_IN_RE.search(text or "")
     if match:
         return match.group(1).strip("«»\"',.!?")
-    match = re.search(r"(?:погод\w*|прогноз\w*)\s+(?:на\s+\w+\s+)?([А-ЯЁA-Z][\w\-]{2,})", text or "", re.UNICODE)
-    return match.group(1).strip("«»\"',.!?") if match else None
+    match = re.search(r"(?:погод\w*|прогноз\w*)[^.!?]*?\b([А-ЯЁA-Z][а-яёa-z\-]{2,})", text or "", re.UNICODE)
+    if match:
+        word = match.group(1)
+        if word.lower() not in ("погода", "прогноз", "сегодня", "завтра", "сейчас", "завтрашний"):
+            return word.strip("«»\"',.!?")
+    return None
 BOT_CREATE_RE = re.compile(
     r"(?:созда|сдела|запусти|подними|добав|нужен|хочу)\w*\s+(?:мне\s+)?(?:ещ[её]\s+|нов\w+\s+)*бот\w*",
     re.IGNORECASE,
@@ -634,7 +642,7 @@ async def pipeline(send, text, guild, member, channel, key):
 async def on_ready():
     try:
         synced = await bot.tree.sync()
-        log(f"logged in as {bot.user} | commands synced: {len(synced)} | model: {MODEL} | url: {API_URL}")
+        log(f"build {BUILD} | logged in as {bot.user} | commands synced: {len(synced)} | model: {MODEL} | url: {API_URL}")
     except Exception as e:
         log(f"sync error: {e}")
     await apply_identity()
