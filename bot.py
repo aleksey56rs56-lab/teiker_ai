@@ -34,7 +34,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-access"
+BUILD = "2026-12-08-access2"
 
 
 def log(msg):
@@ -1001,7 +1001,8 @@ DEFAULT_OWNER_ID = 323833817175556106
 OWNER_IDS = {int(x) for x in os.environ.get("OWNER_ID", "").replace(" ", "").split(",") if x.isdigit()} or {DEFAULT_OWNER_ID}
 
 TRUST_GRANT_RE = re.compile(
-    r"(?:разреши|дай\s+права|добавь\s+в\s+доверенные|доверь|allow)\s+.*?<@!?(\d+)>",
+    r"(?:разреши|дай\s+права|дай\s+доступ|дать\s+доступ|выдай\s+доступ|добавь\s+в\s+доверенные|"
+    r"доверь|allow)\s+.*?<@!?(\d+)>",
     re.IGNORECASE,
 )
 TRUST_REVOKE_RE = re.compile(
@@ -1048,6 +1049,9 @@ async def handle_trust(send, text, guild, member):
     if not guild:
         await send("Это работает только на сервере.")
         return True
+
+    if re.search(r"(канал|роль|тикет|категор)", text, re.IGNORECASE):
+        return False
 
     grant = TRUST_GRANT_RE.search(text)
     revoke = TRUST_REVOKE_RE.search(text)
@@ -1211,9 +1215,8 @@ async def pipeline(send, text, guild, member, channel, key):
 
 
 
-    if TRUST_GRANT_RE.search(text) or TRUST_REVOKE_RE.search(text) or TRUST_LIST_RE.search(text):
-        if await handle_trust(send, text, guild, member):
-            return
+    if await handle_trust(send, text, guild, member):
+        return
 
     if TRANSLATE_RE.search(text):
         await handle_translate(send, text)
