@@ -2,3 +2,4 @@ discord.py>=2.4
 aiohttp>=3.9
 PyPDF2>=3.0
 python-docx>=1.1
+pillow>=10.0
