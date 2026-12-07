@@ -268,13 +268,15 @@ async def on_message(message: discord.Message):
         pending = take_pending(key)
         if pending and word in ("да", "давай", "yes", "ок", "ok", "подтверждаю"):
             PENDING.pop(key, None)
-            if not may_run(pending["action"], message.author):
+            actions = pending.get("actions") or [pending["action"]]
+            if not all(may_run(a, message.author) for a in actions):
                 await message.reply("Менять сервер может только тот, у кого есть право «Управление сервером».")
                 return
-            LAST_ACTION[key] = {"text": pending.get("text", sa.describe(pending["action"])), "ts": time.time()}
+            LAST_ACTION[key] = {"text": pending.get("text", ""), "ts": time.time()}
             async with message.channel.typing():
-                result = await run_action(message, pending["action"])
-            await message.reply(result)
+                results = [await run_action(message, a) for a in actions]
+            for chunk in split_text("\n".join(results)):
+                await message.reply(chunk)
             return
         if pending and word in ("нет", "no", "отмена", "отменить"):
             PENDING.pop(key, None)
@@ -318,27 +320,31 @@ async def on_message(message: discord.Message):
             await message.reply(error)
             return
         history.append({"role": "assistant", "content": answer})
-        action = sa.extract_action(answer) if (message.guild and looks_like_command(text)) else None
-        if action:
-            problem = sa.validate(action)
-            if problem:
-                await message.reply(problem)
+        actions = sa.extract_actions(answer) if (message.guild and looks_like_command(text)) else []
+        if actions:
+            problems = [p for p in (sa.validate(a) for a in actions) if p]
+            if problems:
+                await message.reply("Не могу выполнить: " + "; ".join(problems[:3]))
                 return
-            if not may_run(action, message.author):
+            blocked = [a for a in actions if not may_run(a, message.author)]
+            if blocked:
                 await message.reply("Менять сервер может только тот, у кого есть право «Управление сервером».")
                 return
-            if sa.is_dangerous(action):
-                PENDING[key] = {"action": action, "ts": time.time(), "text": text}
+            if any(sa.is_dangerous(a) for a in actions):
+                PENDING[key] = {"actions": actions, "ts": time.time(), "text": text}
+                preview = "\n".join(f"• {sa.describe(a)}" for a in actions[:6])
+                more = f"\n…и ещё {len(actions) - 6}" if len(actions) > 6 else ""
                 await message.reply(
-                    f"Собираюсь {sa.describe(action)}.\n"
-                    "Это необратимо. Ответь (снова упомянув меня) «да», чтобы выполнить, "
-                    "или «нет». Через 2 минуты отменю сам."
+                    f"Собираюсь сделать {len(actions)} шт.:\n{preview}{more}\n"
+                    "Часть действий необратима. Ответь (снова упомянув меня) «да» или «нет». "
+                    "Через 2 минуты отменю сам."
                 )
                 return
             LAST_ACTION[key] = {"text": text, "ts": time.time()}
             async with message.channel.typing():
-                result = await run_action(message, action)
-            await message.reply(result)
+                results = [await run_action(message, a) for a in actions]
+            for chunk in split_text("\n".join(results)):
+                await message.reply(chunk)
             return
         rest = sa.strip_action(answer, None)
         for chunk in split_text(rest or answer):
