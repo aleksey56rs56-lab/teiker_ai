@@ -64,6 +64,7 @@ SYSTEM_PROMPT = os.environ.get(
 ).strip()
 BOT_NAME = os.environ.get("BOT_NAME", "").strip()
 BOT_AVATAR = os.environ.get("BOT_AVATAR", "").strip()
+IDENTITY_LOCK = os.environ.get("IDENTITY_LOCK", "1").strip().lower() not in ("0", "false", "нет", "no")
 
 intents = discord.Intents.default()
 intents.message_content = True
@@ -410,22 +411,21 @@ async def invent_avatar(user_id, name):
 
 
 async def apply_identity():
+    import hashlib
+
     profiles = load_profiles()
     uid = str(bot.user.id)
-    saved = profiles.get(uid)
+    saved = profiles.get(uid) or {}
 
-    if saved:
-        log(f"identity from profile: {saved.get('name')}")
-        return
-
-    auto_name = is_auto(BOT_NAME)
-    auto_avatar = is_auto(BOT_AVATAR)
+    auto_name = is_auto(BOT_NAME) and not IDENTITY_LOCK
+    auto_avatar = is_auto(BOT_AVATAR) and not IDENTITY_LOCK
     if (BOT_AVATAR or "").strip().lower() in ("нет", "без", "none", "no"):
         auto_avatar = False
 
-    wants_name = not auto_name and bool(BOT_NAME)
-    wants_avatar = not auto_avatar and bool(BOT_AVATAR)
-    if not wants_name and not auto_name and not wants_avatar and not auto_avatar:
+    explicit_name = bool(BOT_NAME) and not is_auto(BOT_NAME)
+    explicit_avatar = bool(BOT_AVATAR) and not is_auto(BOT_AVATAR)
+    if saved and not explicit_name and not explicit_avatar and not auto_name and not auto_avatar:
+        log(f"identity from profile: {saved.get('name')}")
         return
 
     name = None if auto_name else BOT_NAME
@@ -439,7 +439,9 @@ async def apply_identity():
         avatar = await invent_avatar(bot.user.id, name or bot.user.name)
         log(f"invented avatar: {avatar}")
 
-    applied = {"name": name or bot.user.name, "avatar": avatar or ""}
+    applied = {"name": name or saved.get("name") or bot.user.name,
+               "avatar": avatar or saved.get("avatar") or "",
+               "avatar_hash": saved.get("avatar_hash", "")}
     if name and bot.user.name != name:
         try:
             await bot.user.edit(username=name)
@@ -451,16 +453,25 @@ async def apply_identity():
         if not path.is_absolute():
             path = BASE / path
         if path.exists():
-            try:
-                await bot.user.edit(avatar=path.read_bytes())
-            except discord.HTTPException as e:
-                log(f"avatar update failed: {e}")
+            data = path.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()[:16]
+            if digest == saved.get("avatar_hash"):
+                log("avatar already applied")
+            else:
+                try:
+                    await bot.user.edit(avatar=data)
+                    applied["avatar_hash"] = digest
+                except discord.HTTPException as e:
+                    log(f"avatar update failed: {e}")
         else:
             log(f"avatar not found: {path}")
     save_profile(uid, applied)
 
 
 async def change_identity(send, channel, name=None, prompt=None):
+    if IDENTITY_LOCK:
+        await send("Моё имя и аватарка зафиксированы владельцем — менять их я не буду." )
+        return
     done = []
     if prompt:
         async with channel.typing():
