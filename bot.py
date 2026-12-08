@@ -63,7 +63,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-privacy"
+BUILD = "2026-12-08-activity"
 
 
 def mem_mb():
@@ -309,7 +309,8 @@ async def apply_presence():
 
 PRESENCE_HINT_RE = re.compile(r"(статус|активност|в\s+описани|описани|обо\s+мне)", re.IGNORECASE)
 PRESENCE_VERB_RE = re.compile(
-    r"(поставь|поставить|смени|сменить|измени|изменить|установи|установить|поменяй|поменять|задай|сделай)",
+    r"(поставь|поставить|смени|сменить|измени|изменить|установи|установить|поменяй|поменять|"
+    r"задай|задать|сделай|сделать|добавь|добавить|включи|включить|обнови|обновить)",
     re.IGNORECASE)
 PRESENCE_LEAD_RE = re.compile(
     r"^\s*(?:(?:себе|себя|свой|свою|своё|свое|мне|пожалуйста|же)\b[\s,:.!—-]*|"
