@@ -63,7 +63,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-debug"
+BUILD = "2026-12-08-pollfix"
 
 
 def mem_mb():
@@ -2660,7 +2660,7 @@ async def on_message(message: discord.Message):
         if await handle_custom_commands(send, text, guild, author):
             return
 
-        if await handle_poll(send, channel, text):
+        if POLL_RE.search(text) and await handle_poll(send, channel, text):
             return
         if STATS_RE.search(text) and guild:
             await handle_stats(send, guild)
