@@ -63,7 +63,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-bothstatus"
+BUILD = "2026-12-08-dm"
 
 
 LOG_KEEP_DAYS = int(os.environ.get("LOG_KEEP_DAYS", "7") or 7)
@@ -2556,7 +2556,8 @@ async def on_message(message: discord.Message):
 
     owner_id = ticket_owner_id(channel) if guild else None
     in_own_ticket = owner_id is not None and author.id == owner_id
-    if bot.user not in message.mentions and not in_own_ticket:
+    in_dm = guild is None
+    if not in_dm and bot.user not in message.mentions and not in_own_ticket:
         return
 
     text = message.content
