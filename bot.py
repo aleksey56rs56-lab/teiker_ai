@@ -63,7 +63,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-logrotate"
+BUILD = "2026-12-08-bothstatus"
 
 
 LOG_KEEP_DAYS = int(os.environ.get("LOG_KEEP_DAYS", "7") or 7)
@@ -337,8 +337,16 @@ def make_activity(kind, name):
 async def apply_presence():
     data = load_presence()
     status = STATUSES.get(data.get("status", "online"), discord.Status.online)
-    text = data.get("text") or "/ask — спросить нейросеть"
-    activity = make_activity(data.get("kind", "custom"), text)
+    kind = data.get("kind", "custom")
+    text = data.get("text") or ""
+    custom = data.get("custom") or ""
+    if kind == "custom":
+        activity = make_activity("custom", text or custom or "/ask — спросить нейросеть")
+    else:
+        name = text or "/ask — спросить нейросеть"
+        if custom:
+            name = f"{name} · {custom}"
+        activity = make_activity(kind, name[:128])
     try:
         await bot.change_presence(status=status, activity=activity)
     except Exception as e:
@@ -400,14 +408,21 @@ async def handle_presence(send, text, member):
     if status:
         data["status"] = status
     if activity_text:
-        data["text"] = activity_text
-        data["kind"] = kind
+        if kind == "custom":
+            data["custom"] = activity_text
+            data["kind"] = "custom"
+            data["text"] = ""
+        else:
+            data["text"] = activity_text
+            data["kind"] = kind
     save_presence(data)
     await apply_presence()
 
     parts = []
     if activity_text:
-        parts.append(f"статус: «{activity_text}»")
+        parts.append(f"«{activity_text}»")
+    if kind != "custom" and data.get("custom"):
+        parts.append(f"статус: «{data['custom']}»") 
     parts.append(f"состояние: {data.get('status', 'online')}")
     tail = ""
     if re.search(r"описани", text, re.IGNORECASE):
