@@ -63,7 +63,24 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-runfix"
+BUILD = "2026-12-08-stability"
+
+
+def mem_mb():
+    try:
+        import resource
+        return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
+    except Exception:
+        try:
+            import psutil
+            return round(psutil.Process().memory_info().rss / 1024 / 1024, 1)
+        except Exception:
+            return 0
+
+
+def _on_signal(signum, frame):
+    log(f"получен сигнал {signum} — процесс останавливают извне")
+    raise SystemExit(0)
 
 
 def log(msg):
@@ -2166,7 +2183,7 @@ async def pipeline(send, text, guild, member, channel, key, source=None):
 
 @bot.event
 async def on_ready():
-    log(f"storage: {extras.DATA_DIR}")
+    log(f"storage: {extras.DATA_DIR} | pid: {os.getpid()} | rss: {mem_mb()} MB")
     if memo.__class__.__name__ == "_NoMemo":
         log("ВНИМАНИЕ: memo.py не найден — память отключена, залей memo.py в папку бота")
     try:
@@ -2444,6 +2461,12 @@ async def help_cmd(interaction: discord.Interaction):
 
 
 async def main():
+    try:
+        import signal
+        signal.signal(signal.SIGTERM, _on_signal)
+        signal.signal(signal.SIGINT, _on_signal)
+    except Exception:
+        pass
     if not TOKEN or not API_KEY:
         log("Нет DISCORD_TOKEN или API_KEY — запуск отменён.")
         return
