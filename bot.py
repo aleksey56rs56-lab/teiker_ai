@@ -21,6 +21,7 @@ except Exception:  # pillow may be missing on host
     cards = None
 import extras
 import image_gen
+import memo
 import open_meteo
 import server_actions as sa
 
@@ -44,7 +45,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-smartmodel"
+BUILD = "2026-12-08-memory"
 
 
 def log(msg):
@@ -339,6 +340,80 @@ async def handle_presence(send, text, member):
         tail = " Описание профиля через API Discord менять нельзя — поэтому стоит в статусе."
     await send("Готово — " + ", ".join(parts) + "." + tail)
     return True
+
+
+MEMORY_LIST_RE = re.compile(r"(что\s+ты\s+(?:обо\s+мне\s+)?помнишь|что\s+знаешь\s+обо\s+мне|"
+                              r"что\s+в\s+памяти|моя\s+память)", re.IGNORECASE)
+MEMORY_FORGET_RE = re.compile(r"(забудь\s+(?:всё|все|всё\s+обо\s+мне|обо\s+мне)|"
+                              r"очисти\s+память|сотри\s+память)", re.IGNORECASE)
+MEMORY_SELF_RE = re.compile(r"\b(я|мне|меня|мой|моя|моё|мое|обо\s+мне|про\s+меня|у\s+меня)\b",
+                            re.IGNORECASE)
+MEMORY_EXTRACT_PROMPT = (
+    "Ты выписываешь устойчивые факты о пользователе из его реплики. "
+    "Только факты о нём самом: имя, город, возраст, работа, увлечения, вкусы, планы, привычки. "
+    "Не выписывай просьбы, вопросы, эмоции, обращения к боту и всё, что про бота. "
+    "Одна строка = один факт, без нумерации и кавычек. Если фактов нет — ответь ровно: ПУСТО")
+MEM_EXTRACT_CD = {}
+
+
+async def handle_memory(send, text, member):
+    text = text or ""
+    if MEMORY_FORGET_RE.search(text):
+        removed = memo.forget(member.id)
+        if removed:
+            word = "запись" if removed % 10 == 1 and removed % 100 != 11 else (
+                "записи" if 2 <= removed % 10 <= 4 and not 12 <= removed % 100 <= 14 else "записей")
+            await send(f"Стёр {removed} {word} о тебе.")
+        else:
+            await send("О тебе у меня пусто.")
+        return True
+    if MEMORY_LIST_RE.search(text) and not re.search(r"(запомни|запиши)", text, re.IGNORECASE):
+        items = memo.notes(member.id)
+        if not items:
+            await send("Пока о тебе ничего не записывал. Скажи «запомни, что я …».")
+        else:
+            lines = [f"• {n.get('text')}" for n in items[-15:]]
+            await send("Что я помню о тебе:\n" + "\n".join(lines))
+        return True
+    match = REMEMBER_RE.match(text)
+    if match:
+        body = re.sub(r"^что\s+", "", match.group(2).strip(), flags=re.IGNORECASE)
+        if MEMORY_SELF_RE.search(body) or not member.guild:
+            ok = memo.add(member.id, body)
+            await send("Запомнил: " + body if ok else "Это я уже помню.")
+            return True
+    return False
+
+
+async def extract_memory(user_id, user_text, answer):
+    now = time.time()
+    if now - MEM_EXTRACT_CD.get(user_id, 0) < 90:
+        return
+    MEM_EXTRACT_CD[user_id] = now
+    prof = next((p for p in PROFILES if p.get("kind") == "gigachat"), None)
+    if not prof:
+        return
+    try:
+        async with aiohttp.ClientSession() as session:
+            token = await gigachat_token(session, prof)
+            if not token:
+                return
+            messages = [{"role": "user", "content": f"Пользователь: {user_text}\n\nБот: {answer[:600]}"}]
+            status, body, text, headers = await giga_request(
+                session, prof, prof["model"], messages, MEMORY_EXTRACT_PROMPT, token)
+        if status != 200 or not text:
+            return
+        added = 0
+        for line in text.splitlines():
+            line = re.sub(r"^[\s\-•*\d.]+", "", line).strip(" «»\"'").strip()
+            if not line or line.upper().startswith("ПУСТО") or len(line) > 200:
+                continue
+            if memo.add(user_id, line, "auto"):
+                added += 1
+        if added:
+            log(f"memory: +{added} for {user_id}")
+    except Exception as e:
+        log(f"memory extract failed: {e!r}")
 
 
 def load_profiles():
@@ -1967,12 +2042,18 @@ async def pipeline(send, text, guild, member, channel, key, source=None):
         if can_control(member, guild):
             ctx = server_context(guild)
             system = sa.build_prompt(text, ctx)
+            mem = memo.prompt_for(member.id)
+            if mem:
+                system += "\n\n" + mem
             system += ("\n\nПользователь имеет права управления сервером: можешь выполнять действия. "
                        "Твой статус и активность меняются по его просьбе автоматически — никогда не говори, "
                        "что не умеешь менять статус. Отвечай по-человечески: без меню, шаблонов и "
                        "«связаться с нами».")
         else:
             system = CHAT_SYSTEM
+            mem = memo.prompt_for(member.id)
+            if mem:
+                system += "\n\n" + mem
             rules = sa.load_rules()
             if rules:
                 system += "\n\nПравила от владельца (соблюдай строго):\n" + rules
@@ -2012,6 +2093,11 @@ async def pipeline(send, text, guild, member, channel, key, source=None):
                 answer = retry
 
     history.append({"role": "assistant", "content": answer})
+    if len(text) >= 25 and not actions:
+        try:
+            bot.loop.create_task(extract_memory(message.author.id, text, answer))
+        except Exception:
+            pass
 
     answer = sanitize_reply(answer)
     if not actions:
@@ -2235,6 +2321,9 @@ async def help_cmd(interaction: discord.Interaction):
         "«создай команду /воп как /ask» — команда-вопрос к нейросети;\n"
         "«переименуй /ask в /воп» — скроет /ask и сделает /воп;\n"
         "«какие команды» — список, «удали команду /правила», «верни команду /ask».\n\n"
+        "**Память**\n"
+        "«запомни, что я люблю кофе» — запомню про тебя; «что ты обо мне помнишь» — покажу; "
+        "«забудь всё обо мне» — сотру.\n\n"
         "**Обучение**\n"
         "«запомни: не создавай роль без слова создай» — правило попадёт в промпт.\n"
         "Если я сделал лишнее и ты напишешь «я не просил» — запомню, что на такую фразу действовать нельзя."
@@ -2316,6 +2405,8 @@ async def on_message(message: discord.Message):
             await message.reply(content=text, file=file, embed=embed)
 
         try:
+            if await handle_memory(send, text, message.author):
+                return
             if await handle_presence(send, text, message.author):
                 return
             if await handle_document(send, message.channel, message):
