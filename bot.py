@@ -39,7 +39,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-diag"
+BUILD = "2026-12-08-forecast2"
 
 
 def log(msg):
@@ -337,6 +337,24 @@ def is_weather_request(text):
     if WEATHER_EXTRA_RE.search(text):
         return extract_city(text) is not None
     return False
+
+
+def forecast_days(text):
+    t = (text or "").lower()
+    if re.search(r"послезавтра", t):
+        return 3, 2
+    if re.search(r"\bзавтра\b", t):
+        return 2, 1
+    m = re.search(r"на\s+(\d{1,2})\s*(?:дн|день|дня)", t)
+    if m:
+        return max(1, min(int(m.group(1)), 16)), 0
+    if re.search(r"две\s+недели|2\s+недели|14\s+дн", t):
+        return 14, 0
+    if re.search(r"неделю|7\s+дн", t):
+        return 7, 0
+    if re.search(r"прогноз", t):
+        return 7, 0
+    return 0, 0
 
 
 def extract_city(text):
@@ -1736,6 +1754,32 @@ async def pipeline(send, text, guild, member, channel, key, source=None):
         city = extract_city(text)
         if not city:
             await send("Скажи город — например: «какая погода в Пскове».")
+            return
+        days, start = forecast_days(text)
+        if days > 1:
+            async with channel.typing():
+                async with aiohttp.ClientSession() as session:
+                    fdata, ferror = await open_meteo.forecast_data(session, city, days)
+            if ferror:
+                await send(ferror)
+                return
+            where_f = fdata["city"] + (f", {fdata['country']}" if fdata.get("country") else "")
+            embed = discord.Embed(
+                title=f"Прогноз — {where_f}",
+                description=open_meteo.format_forecast(fdata, start=start),
+                colour=0x6366F1,
+            )
+            if cards is not None:
+                png = None
+                try:
+                    png = cards.forecast_card(fdata, start=start)
+                except Exception as e:
+                    log(f"forecast card failed: {e!r}")
+                if png:
+                    embed.set_image(url="attachment://forecast.png")
+                    await send(file=discord.File(io.BytesIO(png), "forecast.png"), embed=embed)
+                    return
+            await send(embed=embed)
             return
         async with channel.typing():
             async with aiohttp.ClientSession() as session:
