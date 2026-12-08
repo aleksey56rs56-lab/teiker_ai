@@ -1,6 +1,7 @@
 """Погода через Open-Meteo: без ключа и регистрации, работает из РФ."""
 
 import json
+from datetime import date as _date
 
 import aiohttp
 
@@ -132,6 +133,83 @@ async def weather_data(session, city):
         "tmin": (daily.get("temperature_2m_min") or [None])[0],
         "prob": (daily.get("precipitation_probability_max") or [None])[0],
     }, None
+
+
+WEEKDAYS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
+
+
+async def forecast_data(session, city, days=7):
+    place = await geocode(session, city)
+    if not place:
+        return None, f"Не нашёл город «{city}». Напиши название без ошибки, например: «погода в Пскове»."
+
+    days = max(1, min(int(days), 16))
+    params = {
+        "latitude": place["lat"],
+        "longitude": place["lon"],
+        "daily": ("weather_code,temperature_2m_max,temperature_2m_min,"
+                  "precipitation_probability_max,precipitation_sum,wind_speed_10m_max"),
+        "timezone": "auto",
+        "forecast_days": days,
+    }
+    async with session.get(FORECAST_URL, params=params, timeout=aiohttp.ClientTimeout(total=20)) as r:
+        if r.status != 200:
+            return None, f"Сервис погоды ответил ошибкой {r.status}."
+        data = await r.json()
+
+    daily = data.get("daily") or {}
+    times = daily.get("time") or []
+    if not times:
+        return None, "Сервис погоды не вернул данные."
+
+    items = []
+    for i, day in enumerate(times):
+        def pick(key):
+            arr = daily.get(key) or []
+            return arr[i] if i < len(arr) else None
+        items.append({
+            "date": day,
+            "code": pick("weather_code"),
+            "tmax": pick("temperature_2m_max"),
+            "tmin": pick("temperature_2m_min"),
+            "prob": pick("precipitation_probability_max"),
+            "precip": pick("precipitation_sum"),
+            "wind": pick("wind_speed_10m_max"),
+        })
+    return {
+        "city": place["name"],
+        "country": place.get("country") or "",
+        "days": items,
+    }, None
+
+
+def format_forecast(data, limit=None, start=0):
+    items = (data.get("days") or [])[start:]
+    if limit:
+        items = items[:limit]
+    if not items:
+        return "Нет данных на эти дни."
+    where = data["city"] + (f", {data['country']}" if data.get("country") else "")
+    lines = [f"**{where}** — прогноз на {len(items)} дн.", ""]
+    for item in items:
+        wd = ""
+        try:
+            y, m, d = (int(x) for x in item["date"].split("-"))
+            wd = WEEKDAYS[_date(y, m, d).weekday()] + " "
+        except Exception:
+            pass
+        day = item["date"][8:10] + "." + item["date"][5:7]
+        desc = WEATHER_RU.get(item.get("code"), "без описания")
+        tmin, tmax = _num(item.get("tmin")), _num(item.get("tmax"))
+        if item.get("tmin") is None:
+            temp = f"до {tmax} °C"
+        else:
+            temp = f"от {tmin} до {tmax} °C"
+        line = f"`{wd}{day}` — {temp}, {desc}"
+        if item.get("prob") is not None:
+            line += f", осадки {_num(item['prob'])}%"
+        lines.append(line)
+    return "\n".join(lines)
 
 
 def _num(value, digits=0):
