@@ -29,7 +29,8 @@ LOG = BASE / "bot.log"
 CONVERSATIONS = defaultdict(lambda: deque(maxlen=8))
 CHAT_SYSTEM = ("Ты — Teiker AI, дружелюбный помощник в Discord. Отвечай по-русски, коротко и по делу. "
                "Умеешь: общаться, отвечать на вопросы, узнавать погоду, генерировать картинки, переводить, "
-               "читать документы и ссылки, ставить напоминания, делать опросы.")
+               "читать документы и ссылки, ставить напоминания, делать опросы. "
+               "Свой статус и активность ты менять умеешь — не говори, что не можешь.")
 COOLDOWNS = {}
 PENDING = {}
 PENDING_TTL = 120
@@ -39,7 +40,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-forecast2"
+BUILD = "2026-12-08-presence2"
 
 
 def log(msg):
@@ -250,24 +251,56 @@ async def apply_presence():
         log(f"presence error: {e!r}")
 
 
+PRESENCE_HINT_RE = re.compile(r"(статус|активност|в\s+описани|описани|обо\s+мне)", re.IGNORECASE)
+PRESENCE_VERB_RE = re.compile(
+    r"(поставь|поставить|смени|сменить|измени|изменить|установи|установить|поменяй|поменять|задай|сделай)",
+    re.IGNORECASE)
+PRESENCE_LEAD_RE = re.compile(
+    r"^\s*(?:(?:себе|себя|свой|свою|своё|свое|мне|пожалуйста|же)\b[\s,:.!—-]*|"
+    r"(?:поставь|поставить|смени|сменить|измени|изменить|установи|установить|поменяй|поменять|задай|сделай)\b[\s,:.!—-]*)+",
+    re.IGNORECASE)
+
+
+def presence_payload(text):
+    text = (text or "").strip()
+    m = re.search(r"[:：]", text)
+    if m:
+        return text[m.end():].strip(" -—.,")
+    low = text.lower()
+    m = re.search(r"\bна\s+", low)
+    if m:
+        return text[m.end():].strip(" -—.,")
+    m = re.search(r"(?:статус\w*|активност\w*|описани\w*)", text, re.IGNORECASE)
+    rest = text[m.end():] if m else text
+    prev = None
+    while prev != rest:
+        prev = rest
+        rest = PRESENCE_LEAD_RE.sub("", rest)
+    return rest.strip(" -—.,")
+
+
 async def handle_presence(send, text, member):
-    if not is_bot_owner(member):
-        if PRESENCE_RE.search(text) or PRESENCE_RESET_RE.search(text):
-            await send("Менять мой статус может только владелец.")
-            return True
+    text = text or ""
+    reset = bool(PRESENCE_RESET_RE.search(text))
+    hint = bool(PRESENCE_HINT_RE.search(text))
+    verb = bool(PRESENCE_VERB_RE.search(text))
+    if not reset and not (hint and verb):
         return False
-    if PRESENCE_RESET_RE.search(text) and not PRESENCE_RE.search(text):
+    if not is_bot_owner(member):
+        await send("Менять мой статус может только владелец.")
+        return True
+    if reset:
         save_presence({})
         await apply_presence()
         await send("Статус сбросил, вернул стандартный.")
         return True
-    m = PRESENCE_RE.search(text)
-    if not m:
-        return False
-    status, activity_text, kind = parse_presence(m.group(1))
+
+    value = presence_payload(text)
+    status, activity_text, kind = parse_presence(value)
     if not status and not activity_text:
-        await send("Не понял. Пример: «поставь статус: играет в шахматы» или «статус не беспокоить».")
+        await send("Не понял, что поставить. Пример: «поставь статус: играет в шахматы».")
         return True
+
     data = load_presence()
     if status:
         data["status"] = status
@@ -276,8 +309,15 @@ async def handle_presence(send, text, member):
         data["kind"] = kind
     save_presence(data)
     await apply_presence()
-    shown = activity_text or "без текста"
-    await send(f"Готово: статус «{data.get('status', 'online')}», активность — {shown}.")
+
+    parts = []
+    if activity_text:
+        parts.append(f"статус: «{activity_text}»")
+    parts.append(f"состояние: {data.get('status', 'online')}")
+    tail = ""
+    if re.search(r"описани", text, re.IGNORECASE):
+        tail = " Описание профиля через API Discord менять нельзя — поэтому стоит в статусе."
+    await send("Готово — " + ", ".join(parts) + "." + tail)
     return True
 
 
@@ -1884,7 +1924,9 @@ async def pipeline(send, text, guild, member, channel, key, source=None):
         if can_control(member, guild):
             ctx = server_context(guild)
             system = sa.build_prompt(text, ctx)
-            system += "\n\nПользователь имеет права управления сервером: можешь выполнять действия."
+            system += ("\n\nПользователь имеет права управления сервером: можешь выполнять действия. "
+                       "Твой статус и активность меняются по его просьбе автоматически — никогда не говори, "
+                       "что не умеешь менять статус.")
         else:
             system = CHAT_SYSTEM
             rules = sa.load_rules()
