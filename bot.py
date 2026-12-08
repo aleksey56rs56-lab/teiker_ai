@@ -63,7 +63,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-stability"
+BUILD = "2026-12-08-debug"
 
 
 def mem_mb():
@@ -2367,7 +2367,7 @@ HELP_PAGES = [
 def help_embed(index):
     page = HELP_PAGES[index]
     embed = discord.Embed(title=page["title"], description=page["text"], colour=page["color"])
-    embed.set_footer(text=f"Раздел {index + 1} из {len(HELP_PAGES)} • меню живёт 5 минут")
+    embed.set_footer(text=f"Раздел {index + 1} из {len(HELP_PAGES)} • кнопки активны всегда")
     try:
         embed.set_thumbnail(url=bot.user.display_avatar.url)
     except Exception:
@@ -2383,7 +2383,7 @@ def help_loading(step, total=6):
 
 def make_help_view(page, author_id):
     total = len(HELP_PAGES)
-    view = discord.ui.View(timeout=300)
+    view = discord.ui.View(timeout=None)
 
     options = [
         discord.SelectOption(label=item["label"], value=str(i), emoji=item["emoji"], default=(i == page))
@@ -2458,6 +2458,333 @@ async def help_cmd(interaction: discord.Interaction):
         await message.edit(embed=help_embed(0), view=make_help_view(0, interaction.user.id))
     except Exception as e:
         log(f"help menu error: {e!r}")
+
+
+@bot.event
+async def on_error(event, *args, **kwargs):
+    import traceback
+    try:
+        log(f"event {event} failed: {traceback.format_exc()[:1200]}")
+    except Exception:
+        pass
+
+
+@bot.event
+async def on_message(message: discord.Message):
+    if message.author.bot:
+        return
+    try:
+        log(f"msg from {message.author} in {getattr(message.channel, 'id', '?')}: "
+            f"{(message.content or '')[:60]!r}")
+    except Exception:
+        pass
+    if await spam_check(message):
+        return
+
+    guild = message.guild
+    channel = message.channel
+    author = message.author
+
+    owner_id = ticket_owner_id(channel) if guild else None
+    in_own_ticket = owner_id is not None and author.id == owner_id
+    if bot.user not in message.mentions and not in_own_ticket:
+        return
+
+    text = message.content
+    for mention in (f"<@{bot.user.id}>", f"<@!{bot.user.id}>"):
+        text = text.replace(mention, "")
+    text = text.strip()
+    if not text:
+        await message.reply("Слушаю. Напиши вопрос или используй `/ask`.")
+        return
+
+    key = (channel.id, author.id)
+    word = text.lower().strip(" !.,!?")
+
+    pending = take_pending(key)
+    if pending and word in ("да", "давай", "yes", "ок", "ok", "подтверждаю"):
+        PENDING.pop(key, None)
+        actions = pending.get("actions") or [pending["action"]]
+        if not all(may_run(a, author, guild) for a in actions):
+            await message.reply("Менять сервер может только администратор или тот, кому владелец дал право.")
+            return
+        LAST_ACTION[key] = {"text": pending.get("text", ""), "ts": time.time()}
+        results = await execute_batch(channel, guild, author, actions)
+        for chunk in split_text("\n".join(results)):
+            await message.reply(chunk)
+        return
+    if pending and word in ("нет", "no", "отмена", "отменить"):
+        PENDING.pop(key, None)
+        await message.reply("Отменил, ничего не менял.")
+        return
+
+    remember = REMEMBER_RE.match(text)
+    if remember and guild:
+        if not can_control(author, guild):
+            await message.reply("Записывать правила может только тот, у кого есть право «Управление сервером».")
+            return
+        if sa.add_rule(remember.group(2)):
+            await message.reply("Записал в правила. Учту это в следующих запросах.")
+        else:
+            await message.reply("Не получилось записать правило, глянь лог.")
+        return
+
+    last = LAST_ACTION.get(key)
+    if (last and not pending and not looks_like_command(text)
+            and CORRECTION_RE.search(text) and time.time() - last["ts"] < 600):
+        if sa.save_lesson(last["text"], None, f"пользователь: {text[:80]}"):
+            await message.reply(f"Понял, запомнил: на «{last['text'][:70]}» больше не трогаю сервер, отвечаю текстом.")
+        else:
+            await message.reply("Понял, больше не трогаю сервер на такие сообщения.")
+        LAST_ACTION.pop(key, None)
+        return
+
+    if not cooldown_ok(author.id, 3):
+        await message.reply("Не так быстро, подожди пару секунд.")
+        return
+
+    async def send(text=None, file=None, embed=None):
+        await message.reply(content=text, file=file, embed=embed)
+
+    try:
+        if await handle_memory(send, text, author):
+            return
+        if await handle_presence(send, text, author):
+            return
+        if await handle_document(send, channel, message):
+            return
+        if TRANSLATE_RE.search(text) and await handle_translate(send, text):
+            return
+        if REMIND_RE.search(text) and await handle_reminder(send, text, author, channel):
+            return
+        if GIVEAWAY_RE.search(text) and guild and await handle_giveaway(send, channel, text, author):
+            return
+        if AUTOPOST_RE.search(text) and guild and await handle_autopost(send, guild, text, author):
+            return
+        if is_bot_creation_request(text):
+            await send(BOT_CREATE_TEXT)
+            return
+
+        if is_draw_request(text):
+            prompt = draw_prompt(text)
+            async with channel.typing():
+                async with aiohttp.ClientSession() as session:
+                    data, error = await image_gen.generate(session, API_URL, API_KEY, prompt)
+            if error:
+                await send(error)
+                return
+            try:
+                await send(f"Готово: {prompt[:150]}",
+                           file=discord.File(io.BytesIO(data), filename=f"image.{image_gen.guess_ext(data)}"))
+            except discord.Forbidden:
+                await send("Не могу прикрепить файл: боту нужно право «Attach Files».")
+            return
+
+        if is_weather_request(text) and not looks_like_command(text):
+            city = extract_city(text)
+            if not city:
+                await send("Скажи город — например: «какая погода в Пскове».")
+                return
+            days, start = forecast_days(text)
+            if days > 1:
+                async with channel.typing():
+                    async with aiohttp.ClientSession() as session:
+                        fdata, ferror = await open_meteo.forecast_data(session, city, days)
+                if ferror:
+                    await send(ferror)
+                    return
+                where_f = fdata["city"] + (f", {fdata['country']}" if fdata.get("country") else "")
+                embed = discord.Embed(
+                    title=f"Прогноз — {where_f}",
+                    description=open_meteo.format_forecast(fdata, start=start),
+                    colour=0x6366F1,
+                )
+                if cards is not None:
+                    png = None
+                    try:
+                        png = cards.forecast_card(fdata, start=start)
+                    except Exception as e:
+                        log(f"forecast card failed: {e!r}")
+                    if png:
+                        embed.set_image(url="attachment://forecast.png")
+                        await send(file=discord.File(io.BytesIO(png), "forecast.png"), embed=embed)
+                        return
+                await send(embed=embed)
+                return
+
+            async with channel.typing():
+                async with aiohttp.ClientSession() as session:
+                    data, error = await open_meteo.weather_data(session, city)
+            if error:
+                await send(error)
+                return
+            where = data["city"] + (f", {data['country']}" if data.get("country") else "")
+            embed = discord.Embed(
+                title=f"Погода — {where}",
+                description=open_meteo.format_weather(data),
+                colour=weather_colour(data.get("temp")),
+            )
+            if cards is None:
+                await send(embed=embed)
+                return
+            try:
+                png = cards.weather_card(data)
+                if not png:
+                    await send(embed=embed)
+                    return
+                embed.set_image(url="attachment://weather.png")
+                await send(file=discord.File(io.BytesIO(png), "weather.png"), embed=embed)
+            except Exception as e:
+                log(f"weather card failed: {e!r}")
+                await send(embed=embed)
+            return
+
+        if await handle_trust(send, text, guild, author):
+            return
+
+        if OWNER_CLAIM_RE.search(text):
+            if is_bot_owner(author):
+                await send("Ты и есть мой владелец, великий Teiker.")
+            else:
+                await send(OWNER_ANSWER)
+            return
+
+        if DEPUTY_QUESTION_RE.search(text):
+            await send(DEPUTY_ANSWER)
+            return
+
+        if OWNER_QUESTION_RE.search(text):
+            await send(OWNER_ANSWER)
+            return
+
+        if await handle_custom_commands(send, text, guild, author):
+            return
+
+        if await handle_poll(send, channel, text):
+            return
+        if STATS_RE.search(text) and guild:
+            await handle_stats(send, guild)
+            return
+        if CURRENCY_RE.search(text) and not looks_like_command(text):
+            await handle_currency(send, text)
+            return
+        if DICE_RE.search(text) and len(text) < 80:
+            await send(extras.roll_dice(text))
+            return
+        link_match = LINK_RE.search(text)
+        if link_match and len(text) < 400:
+            await handle_link(send, channel, text, link_match.group(0).rstrip(".,)»"))
+            return
+
+        history = CONVERSATIONS[author.id]
+        history.append({"role": "user", "content": text})
+        system = None
+        ctx = ""
+        if guild:
+            if can_control(author, guild):
+                ctx = server_context(guild)
+                system = sa.build_prompt(text, ctx)
+                mem = memo.prompt_for(author.id)
+                if mem:
+                    system += "\n\n" + mem
+                system += ("\n\nПользователь имеет права управления сервером: можешь выполнять действия. "
+                           "Твой статус и активность меняются по его просьбе автоматически — никогда не говори, "
+                           "что не умеешь менять статус. Отвечай по-человечески: без меню, шаблонов и "
+                           "«связаться с нами».")
+            else:
+                system = CHAT_SYSTEM
+                mem = memo.prompt_for(author.id)
+                if mem:
+                    system += "\n\n" + mem
+                rules = sa.load_rules()
+                if rules:
+                    system += "\n\nПравила от владельца (соблюдай строго):\n" + rules
+                system += ("\n\nУ пользователя НЕТ прав управления сервером. Не выполняй действия и не пиши "
+                           "инструкции «как сделать вручную» — коротко скажи, что нужно попросить администратора. "
+                           "Если спросят «что ты умеешь / что я могу» — перечисляй только доступное всем: "
+                           "общение, вопросы, погода, картинки, перевод, документы, тикеты, напоминания, опросы. "
+                           "Не обещай управление каналами и ролями.")
+
+        async with channel.typing():
+            async with aiohttp.ClientSession() as session:
+                answer, error = await ask_mistral(session, list(history), system=system)
+                if not error and TEMPLATE_RE.search(answer or ""):
+                    log("template answer, retry")
+                    strict_sys = (system or "") + ("\n\nНе пиши шаблоны, меню и «связаться с нами». "
+                                                   "Ответь коротко, по делу, как человек в чате.")
+                    answer2, error2 = await ask_mistral(session, list(history), system=strict_sys)
+                    if not error2 and answer2 and not TEMPLATE_RE.search(answer2):
+                        answer = answer2
+                    else:
+                        answer = ("Не понял, что именно оформить. Уточни: справку, сообщение бота "
+                                  "или что-то другое?")
+        if error:
+            history.pop()
+            await send(error)
+            return
+
+        actions = sa.extract_actions(answer) if (guild and looks_like_command(text)) else []
+        if guild and looks_like_command(text) and not actions:
+            strict = [{"role": "user",
+                       "content": text + "\n\nВерни ТОЛЬКО JSON с действиями, без текста и списков."}]
+            async with channel.typing():
+                async with aiohttp.ClientSession() as session:
+                    retry, retry_error = await ask_mistral(session, strict, system=sa.build_prompt(text, ctx))
+            if not retry_error:
+                found = sa.extract_actions(retry)
+                if found:
+                    actions = found
+                    answer = retry
+
+        history.append({"role": "assistant", "content": answer})
+        if len(text) >= 25 and not actions:
+            try:
+                bot.loop.create_task(extract_memory(author.id, text, answer))
+            except Exception:
+                pass
+
+        answer = sanitize_reply(answer)
+        if not actions:
+            await send_parts(send, extras.format_discord(answer))
+            return
+
+        wants_self = bool(re.search(r"\b(мне|себя|себе|на меня)\b", text, re.IGNORECASE))
+        humans = [m for m in getattr(message, "mentions", [])
+                  if not getattr(m, "bot", False) and m.id != getattr(bot.user, "id", None)]
+        target_id = None
+        if wants_self:
+            target_id = author.id
+        elif humans:
+            target_id = humans[0].id
+        if target_id:
+            for a in actions:
+                a.setdefault("target_id", target_id)
+
+        allowed = [a for a in actions if may_run(a, author, guild)]
+        if not allowed:
+            await send("Менять сервер может только администратор или тот, кому владелец дал право.")
+            return
+
+        dangerous = [a for a in allowed if sa.is_dangerous(a)]
+        if dangerous:
+            PENDING[key] = {"actions": allowed, "text": text, "ts": time.time()}
+            preview = "\n".join(f"• {sa.describe(a)}" for a in dangerous[:10])
+            await send("Сделаю после подтверждения:\n" + preview + "\nНапиши «да» или «нет».")
+            return
+
+        LAST_ACTION[key] = {"text": text, "ts": time.time()}
+        results = await execute_batch(channel, guild, author, allowed)
+        body = "\n".join(results)
+        if len(allowed) > 1 and answer.strip() and not TEMPLATE_RE.search(answer):
+            body = answer.strip() + "\n\n" + body
+        await send_parts(send, body)
+
+    except Exception as e:
+        log(f"on_message error: {e!r}")
+        try:
+            await message.reply("Что-то сломалось при обработке. Глянь лог.")
+        except Exception:
+            pass
 
 
 async def main():
