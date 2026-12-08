@@ -21,7 +21,25 @@ except Exception:  # pillow may be missing on host
     cards = None
 import extras
 import image_gen
-import memo
+
+try:
+    import memo
+except Exception:
+    class _NoMemo:
+        def notes(self, user_id):
+            return []
+
+        def add(self, user_id, text, kind="fact"):
+            return False
+
+        def forget(self, user_id, fragment=None):
+            return 0
+
+        def prompt_for(self, user_id, limit=12):
+            return ""
+
+    memo = _NoMemo()
+
 import open_meteo
 import server_actions as sa
 
@@ -45,7 +63,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-helpmune"
+BUILD = "2026-12-08-safeimport"
 
 
 def log(msg):
@@ -2149,6 +2167,8 @@ async def pipeline(send, text, guild, member, channel, key, source=None):
 @bot.event
 async def on_ready():
     log(f"storage: {extras.DATA_DIR}")
+    if memo.__class__.__name__ == "_NoMemo":
+        log("ВНИМАНИЕ: memo.py не найден — память отключена, залей memo.py в папку бота")
     try:
         apply_custom_commands()
     except Exception as e:
