@@ -30,7 +30,11 @@ CONVERSATIONS = defaultdict(lambda: deque(maxlen=8))
 CHAT_SYSTEM = ("Ты — Teiker AI, дружелюбный помощник в Discord. Отвечай по-русски, коротко и по делу. "
                "Умеешь: общаться, отвечать на вопросы, узнавать погоду, генерировать картинки, переводить, "
                "читать документы и ссылки, ставить напоминания, делать опросы. "
-               "Свой статус и активность ты менять умеешь — не говори, что не можешь.")
+               "Свой статус и активность ты менять умеешь — не говори, что не можешь. "
+               "Пиши как живой человек в Discord: 1-3 предложения, без меню, шаблонов, "
+               "фраз «связаться с нами» и списков возможностей. Не понял, о чём речь — коротко переспроси. "
+               "Никогда не показывай примеры разметки, эмодзи-коды вида :info: и тройные звёздочки. "
+               "Просят «оформить красиво» без уточнения — спроси одной фразой, что именно оформить.")
 COOLDOWNS = {}
 PENDING = {}
 PENDING_TTL = 120
@@ -40,7 +44,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-presence2"
+BUILD = "2026-12-08-smartmodel"
 
 
 def log(msg):
@@ -123,6 +127,22 @@ DRAW_CLEAN_RE = re.compile(
     re.IGNORECASE,
 )
 
+TEMPLATE_RE = re.compile(
+    r"(связаться с нами|напишите нам в чат|дайте мне знать|чем я могу помочь вам|"
+    r"я сделаю всё возможное, чтобы помочь|вот пример оформления|более красивый дизайн|"
+    r"\*\*\*Возможности\*\*\*)", re.IGNORECASE)
+SHORTCODE_RE = re.compile(r"(?<![\w<:/]):[a-z0-9_+\-]{2,32}:(?![\w>])", re.IGNORECASE)
+JUNK_LINE_RE = re.compile(r"^[ \t]*[=\-_*]{6,}[ \t]*$", re.MULTILINE)
+
+
+def sanitize_reply(text):
+    if not text:
+        return text
+    text = SHORTCODE_RE.sub("", text)
+    text = JUNK_LINE_RE.sub("", text)
+    text = re.sub(r"\*\*\*(.+?)\*\*\*", r"**\1**", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
 WEATHER_RE = re.compile(r"(погод|прогноз|температур|градус)", re.IGNORECASE)
 WEATHER_EXTRA_RE = re.compile(r"(дожд|снегопад|ветер|мороз|холодно|жарко|тепло|прохладно)", re.IGNORECASE)
 WEATHER_NEGATIVE_RE = re.compile(
@@ -633,6 +653,14 @@ COMPLEX_RE = re.compile(
     r"(код|программ|скрипт|функци|класс|алгоритм|анализ|исследован|реферат|эссе|сочинени|"
     r"докаж|доказательств|уравнени|матем|подробно|пошагово|инструкц|рассчит|переведи|объясни)",
     re.IGNORECASE)
+DESIGN_RE = re.compile(
+    r"(оформ|красив|дизайн|стил|эмбед|embed|верстк|вёрстк|макет|презентац|таблиц|"
+    r"карточк|баннер|визуал)", re.IGNORECASE)
+CODE_RE = re.compile(
+    r"(python|javascript|\bjs\b|typescript|html|css|sql|json|api\b|баг|ошибк|"
+    r"напиши\s+(?:мне\s+)?(?:код|программу|функцию|скрипт)|исправь\s+код)",
+    re.IGNORECASE)
+GIGA_RANK = {"GigaChat": 0, "GigaChat-Pro": 1, "GigaChat-Max": 2, "GigaChat-Ultra": 3}
 
 
 def pick_giga_model(prof, messages):
@@ -643,11 +671,24 @@ def pick_giga_model(prof, messages):
         if m.get("role") == "user":
             text = (m.get("content") or "")[:4000]
             break
+    smart = os.environ.get("GIGACHAT_MODEL_SMART", "GigaChat-Pro").strip() or prof["model"]
+    top = os.environ.get("GIGACHAT_MODEL_TOP", "GigaChat-Ultra").strip() or smart
     if len(text) > 1200:
-        return os.environ.get("GIGACHAT_MODEL_TOP", "GigaChat-Max").strip() or prof["model"]
-    if len(text) > 350 or COMPLEX_RE.search(text):
-        return os.environ.get("GIGACHAT_MODEL_SMART", "GigaChat-Pro").strip() or prof["model"]
+        return top
+    if len(text) > 250 or COMPLEX_RE.search(text) or DESIGN_RE.search(text) or CODE_RE.search(text):
+        return smart
     return prof["model"]
+
+
+def giga_chain(chosen, base):
+    order = [chosen]
+    rank = GIGA_RANK.get(chosen, 0)
+    for name in sorted(GIGA_RANK, key=lambda n: GIGA_RANK[n], reverse=True):
+        if GIGA_RANK[name] <= rank and name not in order:
+            order.append(name)
+    if base and base not in order:
+        order.append(base)
+    return order
 
 
 async def giga_request(session, prof, model, messages, system, token):
@@ -674,20 +715,22 @@ async def call_gigachat(session, prof, messages, system):
     token = await gigachat_token(session, prof)
     if not token:
         return 401, "gigachat: no token", "", {}
-    model = pick_giga_model(prof, messages)
-    status, body, text, headers = await giga_request(session, prof, model, messages, system, token)
-    if status == 401:
-        GIGA_TOKEN["value"] = ""
-        token = await gigachat_token(session, prof)
-        if token:
-            status, body, text, headers = await giga_request(session, prof, model, messages, system, token)
-    if status != 200 and model != prof["model"]:
-        log(f'gigachat {model} -> {status}, retry {prof["model"]}')
-        status, body, text, headers = await giga_request(
-            session, prof, prof["model"], messages, system, token)
-    if status == 200 and text and model != prof["model"]:
-        log(f"gigachat used {model}")
-    return status, body, text, headers
+    chosen = pick_giga_model(prof, messages)
+    last = (500, "", "", {})
+    for model in giga_chain(chosen, prof["model"]):
+        status, body, text, headers = await giga_request(session, prof, model, messages, system, token)
+        if status == 401:
+            GIGA_TOKEN["value"] = ""
+            token = await gigachat_token(session, prof) or token
+            status, body, text, headers = await giga_request(
+                session, prof, model, messages, system, token)
+        last = (status, body, text, headers)
+        if status == 200 and text:
+            if model != prof["model"]:
+                log(f"gigachat used {model}")
+            return last
+        log(f"gigachat {model} -> {status}")
+    return last
 
 
 async def call_profile(session, prof, messages, system):
@@ -1926,7 +1969,8 @@ async def pipeline(send, text, guild, member, channel, key, source=None):
             system = sa.build_prompt(text, ctx)
             system += ("\n\nПользователь имеет права управления сервером: можешь выполнять действия. "
                        "Твой статус и активность меняются по его просьбе автоматически — никогда не говори, "
-                       "что не умеешь менять статус.")
+                       "что не умеешь менять статус. Отвечай по-человечески: без меню, шаблонов и "
+                       "«связаться с нами».")
         else:
             system = CHAT_SYSTEM
             rules = sa.load_rules()
@@ -1940,6 +1984,16 @@ async def pipeline(send, text, guild, member, channel, key, source=None):
     async with channel.typing():
         async with aiohttp.ClientSession() as session:
             answer, error = await ask_mistral(session, list(history), system=system)
+            if not error and TEMPLATE_RE.search(answer or ""):
+                log("template answer, retry")
+                strict_sys = (system or "") + ("\n\nНе пиши шаблоны, меню и «связаться с нами». "
+                                               "Ответь коротко, по делу, как человек в чате.")
+                answer2, error2 = await ask_mistral(session, list(history), system=strict_sys)
+                if not error2 and answer2 and not TEMPLATE_RE.search(answer2):
+                    answer = answer2
+                else:
+                    answer = ("Не понял, что именно оформить. Уточни: справку, сообщение бота "
+                              "или что-то другое?")
     if error:
         history.pop()
         await send(error)
@@ -1959,6 +2013,7 @@ async def pipeline(send, text, guild, member, channel, key, source=None):
 
     history.append({"role": "assistant", "content": answer})
 
+    answer = sanitize_reply(answer)
     if not actions:
         await send_parts(send, extras.format_discord(answer))
         return
@@ -2018,6 +2073,14 @@ async def on_ready():
             f"chain: {', '.join(p['model'] for p in PROFILES)}")
     except Exception as e:
         log(f"sync error: {e}")
+    if os.environ.get("FAST_SYNC", "1") != "0":
+        for guild in bot.guilds:
+            try:
+                bot.tree.copy_global_to(guild=guild)
+                local = await bot.tree.sync(guild=guild)
+                log(f"guild commands synced: {guild.name} ({len(local)})")
+            except Exception as e:
+                log(f"guild sync error {guild.id}: {e}")
     await apply_identity()
     if not getattr(bot, "bg_tasks_started", False):
         bot.bg_tasks_started = True
@@ -2080,6 +2143,18 @@ async def diag_cmd(interaction: discord.Interaction):
     await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
 
+@bot.tree.error
+async def on_app_command_error(interaction: discord.Interaction, error):
+    log(f"command error: {error!r}")
+    try:
+        if interaction.response.is_done():
+            await interaction.followup.send("Не получилось выполнить команду, глянь лог.", ephemeral=True)
+        else:
+            await interaction.response.send_message("Не получилось выполнить команду, глянь лог.", ephemeral=True)
+    except Exception:
+        pass
+
+
 @bot.tree.command(name="reminders", description="Мои напоминания")
 async def reminders_cmd(interaction: discord.Interaction):
     items = [item for item in extras.load_reminders() if item.get("user") == interaction.user.id]
@@ -2114,7 +2189,7 @@ async def model_cmd(interaction: discord.Interaction, название: str = No
 
 @bot.tree.command(name="help", description="Что умеет бот")
 async def help_cmd(interaction: discord.Interaction):
-    await interaction.response.send_message(
+    text = (
         "**Команды**\n"
         "`/ask вопрос` — спросить нейросеть или дать задание\n"
         "`/reset` — забыть историю диалога\n"
@@ -2162,9 +2237,12 @@ async def help_cmd(interaction: discord.Interaction):
         "«какие команды» — список, «удали команду /правила», «верни команду /ask».\n\n"
         "**Обучение**\n"
         "«запомни: не создавай роль без слова создай» — правило попадёт в промпт.\n"
-        "Если я сделал лишнее и ты напишешь «я не просил» — запомню, что на такую фразу действовать нельзя.",
-        ephemeral=True,
+        "Если я сделал лишнее и ты напишешь «я не просил» — запомню, что на такую фразу действовать нельзя."
     )
+    chunks = split_text(text)
+    await interaction.response.send_message(chunks[0], ephemeral=True)
+    for chunk in chunks[1:]:
+        await interaction.followup.send(chunk, ephemeral=True)
 
 
 @bot.event
