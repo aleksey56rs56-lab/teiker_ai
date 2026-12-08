@@ -63,7 +63,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-pollfix"
+BUILD = "2026-12-08-privacy"
 
 
 def mem_mb():
@@ -408,14 +408,25 @@ async def handle_memory(send, text, member):
             await send("Пока о тебе ничего не записывал. Скажи «запомни, что я …».")
         else:
             lines = [f"• {n.get('text')}" for n in items[-15:]]
-            await send("Что я помню о тебе:\n" + "\n".join(lines))
+            body = "Что я помню о тебе:\n" + "\n".join(lines)
+            if getattr(member, "guild", None):
+                try:
+                    await member.send(body)
+                    await send("Список отправил тебе в личку — в общий чат не выкладываю.")
+                except Exception:
+                    await send("Не могу написать в личку: открой личные сообщения от участников сервера.")
+            else:
+                await send(body)
         return True
     match = REMEMBER_RE.match(text)
     if match:
         body = re.sub(r"^что\s+", "", match.group(2).strip(), flags=re.IGNORECASE)
         if MEMORY_SELF_RE.search(body) or not member.guild:
             ok = memo.add(member.id, body)
-            await send("Запомнил: " + body if ok else "Это я уже помню.")
+            if getattr(member, "guild", None):
+                await send("Запомнил." if ok else "Это я уже помню. В общий чат не повторяю.")
+            else:
+                await send("Запомнил: " + body if ok else "Это я уже помню.")
             return True
     return False
 
@@ -2318,10 +2329,11 @@ HELP_PAGES = [
               "Просто упомяни меня: `@Teiker AI привет` — отвечу\n"
               "Отвечаю на русском, коротко и по делу")},
     {"label": "Память", "emoji": "🧠", "title": "🧠 Память обо мне", "color": 0x8B5CF6,
-     "text": ("«запомни, что я живу в Оренбурге» — сохраню факт о тебе\n"
+     "text": ("«запомни, что я люблю кофе» — сохраню факт о тебе\n"
               "«что ты обо мне помнишь» — покажу список\n"
               "«забудь про кофе» / «забудь всё обо мне» — сотру\n"
-              "Помню до 80 фактов, они переживают перезапуск")},
+              "Помню до 80 фактов, они переживают перезапуск\n"
+              "Личное показываю только тебе в личке, в общий чат не выкладываю")},
     {"label": "Сервер", "emoji": "🛠", "title": "🛠 Управление сервером", "color": 0xF59E0B,
      "text": ("«создай канал объявления», «переименуй чат в флудилку»\n"
               "«создай роль Модератор с правом удалять сообщения»\n"
