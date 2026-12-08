@@ -63,7 +63,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-safeimport"
+BUILD = "2026-12-08-runfix"
 
 
 def log(msg):
@@ -2443,3 +2443,22 @@ async def help_cmd(interaction: discord.Interaction):
         log(f"help menu error: {e!r}")
 
 
+async def main():
+    if not TOKEN or not API_KEY:
+        log("Нет DISCORD_TOKEN или API_KEY — запуск отменён.")
+        return
+    log("starting bot…")
+    async with bot:
+        await bot.start(TOKEN)
+
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        log("остановлен вручную")
+    except Exception as exc:
+        import traceback
+        log(f"FATAL: {exc!r}")
+        log(traceback.format_exc())
+        raise
