@@ -45,7 +45,7 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-memory"
+BUILD = "2026-12-08-helpmune"
 
 
 def log(msg):
@@ -2273,201 +2273,153 @@ async def model_cmd(interaction: discord.Interaction, название: str = No
         await interaction.response.send_message(f"Сейчас используется `{MODEL}`", ephemeral=True)
 
 
+HELP_PAGES = [
+    {"label": "Общение", "emoji": "💬", "title": "💬 Общение и вопросы", "color": 0x6366F1,
+     "text": ("**/ask вопрос** — спросить нейросеть или дать задание\n"
+              "**/reset** — забыть историю диалога\n"
+              "**/model** — какая модель сейчас, `/model имя` — сменить\n"
+              "Просто упомяни меня: `@Teiker AI привет` — отвечу\n"
+              "Отвечаю на русском, коротко и по делу")},
+    {"label": "Память", "emoji": "🧠", "title": "🧠 Память обо мне", "color": 0x8B5CF6,
+     "text": ("«запомни, что я живу в Оренбурге» — сохраню факт о тебе\n"
+              "«что ты обо мне помнишь» — покажу список\n"
+              "«забудь про кофе» / «забудь всё обо мне» — сотру\n"
+              "Помню до 80 фактов, они переживают перезапуск")},
+    {"label": "Сервер", "emoji": "🛠", "title": "🛠 Управление сервером", "color": 0xF59E0B,
+     "text": ("«создай канал объявления», «переименуй чат в флудилку»\n"
+              "«создай роль Модератор с правом удалять сообщения»\n"
+              "«выдай Васе роль Модератор», «сними роль»\n"
+              "«запрети роли Гость писать в новости»\n"
+              "Можно пачкой: «сделай сервер новогодним» — до 15 действий\n"
+              "Удаления и опасные права — только после подтверждения «да»")},
+    {"label": "Тикеты", "emoji": "🎫", "title": "🎫 Тикеты", "color": 0x10B981,
+     "text": ("«открой тикет по оплате» — создам приватный канал для тебя\n"
+              "«закрой тикет» — удалю его\n"
+              "Внутри тикета можно писать без упоминания")},
+    {"label": "Картинки", "emoji": "🎨", "title": "🎨 Картинки", "color": 0xEC4899,
+     "text": ("«нарисуй кота в снегу», «сделай логотип для сервера»\n"
+              "«поставь аватарку …» — сгенерирую и применю\n"
+              "Flux Schnell, бесплатно, кулдаун 25 секунд")},
+    {"label": "Погода", "emoji": "🌤", "title": "🌤 Погода и прогноз", "color": 0x38BDF8,
+     "text": ("«погода в Пскове» — карточка с текущей погодой\n"
+              "«прогноз на 7 дней в Москве», «на 10 дней»\n"
+              "«погода завтра в Омске», «послезавтра»\n"
+              "До 16 дней, данные Open-Meteo")},
+    {"label": "Полезное", "emoji": "🧰", "title": "🧰 Полезное", "color": 0x14B8A6,
+     "text": ("«напомни через 10 минут позвонить» — напоминание\n"
+              "«создай опрос: Пицца или суши? | пицца | суши»\n"
+              "«какой курс доллара» — курсы ЦБ РФ\n"
+              "«статистика сервера», «кубик 2d6», «монетка»\n"
+              "Ссылка → пересказ, PDF/DOCX → краткое содержание\n"
+              "«переведи на английский: текст»")},
+    {"label": "Админам", "emoji": "🎉", "title": "🎉 Для админов", "color": 0xF97316,
+     "text": ("«розыгрыш настольная игра на 30 минут»\n"
+              "«пости каждые 2 часа в канал анонсы текст»\n"
+              "«пости каждый день в 09:00 в канал анонсы доброе утро»\n"
+              "Антиспам: капс, инвайты, 6+ упоминаний, повторы\n"
+              "«разреши управлять @Вася», «запрети управлять @Вася»")},
+    {"label": "Прочее", "emoji": "⚙️", "title": "⚙️ Прочее", "color": 0x94A3B8,
+     "text": ("**/diag** — состояние моделей и сборка\n"
+              "**/version** — версия и что загружено\n"
+              "«поставь статус: играет в шахматы» — смена статуса (владелец)\n"
+              "«убери статус»\n"
+              "«создай команду /правила текст» — своя команда")},
+]
+
+
+def help_embed(index):
+    page = HELP_PAGES[index]
+    embed = discord.Embed(title=page["title"], description=page["text"], colour=page["color"])
+    embed.set_footer(text=f"Раздел {index + 1} из {len(HELP_PAGES)} • меню живёт 5 минут")
+    try:
+        embed.set_thumbnail(url=bot.user.display_avatar.url)
+    except Exception:
+        pass
+    return embed
+
+
+def help_loading(step, total=6):
+    bar = "▰" * step + "▱" * (total - step)
+    embed = discord.Embed(title="Teiker AI", description=f"Собираю меню…\n`{bar}`", colour=0x6366F1)
+    return embed
+
+
+def make_help_view(page, author_id):
+    total = len(HELP_PAGES)
+    view = discord.ui.View(timeout=300)
+
+    options = [
+        discord.SelectOption(label=item["label"], value=str(i), emoji=item["emoji"], default=(i == page))
+        for i, item in enumerate(HELP_PAGES)
+    ]
+    select = discord.ui.Select(placeholder="Выбери раздел", options=options, row=0)
+
+    async def on_pick(interaction: discord.Interaction):
+        if interaction.user.id != author_id:
+            await interaction.response.send_message("Это меню открыл другой человек.", ephemeral=True)
+            return
+        target = int(select.values[0])
+        await interaction.response.edit_message(embed=help_embed(target),
+                                                view=make_help_view(target, author_id))
+
+    select.callback = on_pick
+    view.add_item(select)
+
+    prev_btn = discord.ui.Button(label="Назад", emoji="◀", style=discord.ButtonStyle.secondary,
+                                 disabled=page == 0, row=1)
+    next_btn = discord.ui.Button(label="Дальше", emoji="▶", style=discord.ButtonStyle.primary,
+                                 disabled=page >= total - 1, row=1)
+    close_btn = discord.ui.Button(label="Закрыть", emoji="✖", style=discord.ButtonStyle.danger, row=1)
+
+    async def on_prev(interaction: discord.Interaction):
+        if interaction.user.id != author_id:
+            await interaction.response.send_message("Это меню открыл другой человек.", ephemeral=True)
+            return
+        await interaction.response.edit_message(embed=help_embed(page - 1),
+                                                view=make_help_view(page - 1, author_id))
+
+    async def on_next(interaction: discord.Interaction):
+        if interaction.user.id != author_id:
+            await interaction.response.send_message("Это меню открыл другой человек.", ephemeral=True)
+            return
+        await interaction.response.edit_message(embed=help_embed(page + 1),
+                                                view=make_help_view(page + 1, author_id))
+
+    async def on_close(interaction: discord.Interaction):
+        if interaction.user.id != author_id:
+            await interaction.response.send_message("Это меню открыл другой человек.", ephemeral=True)
+            return
+        await interaction.response.edit_message(
+            embed=discord.Embed(title="Меню закрыто", description="Вызови /help снова, если понадоблюсь.",
+                                colour=0x475569),
+            view=None,
+        )
+
+    prev_btn.callback = on_prev
+    next_btn.callback = on_next
+    close_btn.callback = on_close
+    view.add_item(prev_btn)
+    view.add_item(next_btn)
+    view.add_item(close_btn)
+    return view
+
+
 @bot.tree.command(name="help", description="Что умеет бот")
 async def help_cmd(interaction: discord.Interaction):
-    text = (
-        "**Команды**\n"
-        "`/ask вопрос` — спросить нейросеть или дать задание\n"
-        "`/reset` — забыть историю диалога\n"
-        "`/model` — текущая модель, `/model название` — сменить\n"
-        "«поставь статус: играет в шахматы», «статус не беспокоить», «убери статус» — "
-        "смена моего статуса (только владелец)\n"
-        "Можно просто упомянуть меня через @ в сообщении.\n\n"
-        "**Управление сервером** (нужно право «Управление сервером»)\n"
-        "Напиши через @ обычным текстом: «создай роль Модератор с правом удалять сообщения», "
-        "«создай канал объявления», «переименуй канал чат в флудилку», «выдай Васе роль Модератор», "
-        "«поставь тему канала общий и слоумод 10 секунд», «запрети роли Гость писать в новости». "
-        "Можно пачкой: «сделай сервер новогодним». "
-        "Удаление каналов и ролей, права администратора и модерации — только после подтверждения «да».\n\n"
-        "**Тикеты** (доступно всем)\n"
-        "«открой тикет по оплате» — создам приватный канал, который видишь только ты и я. "
-        "«закрой тикет» — удалю его.\n\n"
-        "**Картинки** (доступно всем)\n"
-        "«нарисуй кота в снегу», «сделай логотип для сервера» — пришлю картинку (Flux Schnell, бесплатно).\n\n"
-        "**Погода** (доступно всем)\n"
-        "«какая погода в пскове», «погода в москве» — реальные данные (Open-Meteo, без ключа).\n\n"
-        "**Полезное** (доступно всем)\n"
-        "«напомни через 10 минут позвонить» — напомню в канале;\n"
-        "«создай опрос: Пицца или суши? | пицца | суши» — опрос с реакциями;\n"
-        "«какой курс доллара» — курсы ЦБ РФ;\n"
-        "«статистика сервера» — участники, каналы, роли;\n"
-        "«кубик 2d6», «монетка» — рандом;\n"
-        "пришли ссылку — перескажу страницу;\n"
-        "пришли PDF/DOCX/TXT — перескажу документ;\n"
-        "«переведи на английский: текст» — перевод.\n\n"
-        "**Для админов**\n"
-        "«розыгрыш настольная игра на 30 минут» — розыгрыш с реакцией 🎉;\n"
-        "«пости каждые 2 часа в канал анонсы текст» — автопостинг;\n"
-        "«пости каждый день в 09:00 в канал анонсы доброе утро» — ежедневно.\n\n"
-        "**Антиспам** — включён: удаляю капс, спам приглашениями, 6+ упоминаний и повторы.\n\n"
-        "**Моё имя и аватарка**\n"
-        "Профиль зафиксирован владельцем: сам я его не меняю.\n\n"
-        "**Кто мной управляет**\n"
-        "По умолчанию: владелец бота (я) и администраторы сервера. Владелец сервера сам по себе прав не даёт.\n"
-        "Только владелец бота может выдать право: «разреши управлять @Вася», забрать: «запрети управлять @Вася», "
-        "посмотреть: «кто может управлять».\n\n"
-        "**Свои команды** (админ или доверенный)\n"
-        "«создай команду /правила Будь вежлив» — новая команда с текстом;\n"
-        "«создай команду /воп как /ask» — команда-вопрос к нейросети;\n"
-        "«переименуй /ask в /воп» — скроет /ask и сделает /воп;\n"
-        "«какие команды» — список, «удали команду /правила», «верни команду /ask».\n\n"
-        "**Память**\n"
-        "«запомни, что я люблю кофе» — запомню про тебя; «что ты обо мне помнишь» — покажу; "
-        "«забудь всё обо мне» — сотру.\n\n"
-        "**Обучение**\n"
-        "«запомни: не создавай роль без слова создай» — правило попадёт в промпт.\n"
-        "Если я сделал лишнее и ты напишешь «я не просил» — запомню, что на такую фразу действовать нельзя."
-    )
-    chunks = split_text(text)
-    await interaction.response.send_message(chunks[0], ephemeral=True)
-    for chunk in chunks[1:]:
-        await interaction.followup.send(chunk, ephemeral=True)
-
-
-@bot.event
-async def on_message(message: discord.Message):
-    if message.author.bot:
-        return
-    if await spam_check(message):
-        return
-    owner_id = ticket_owner_id(message.channel) if message.guild else None
-    in_own_ticket = owner_id is not None and message.author.id == owner_id
-    if bot.user in message.mentions or in_own_ticket:
-        text = message.content
-        for mention in (f"<@{bot.user.id}>", f"<@!{bot.user.id}>"):
-            text = text.replace(mention, "")
-        text = text.strip()
-        if not text:
-            await message.reply("Слушаю. Напиши вопрос или используй `/ask`.")
-            return
-        key = (message.channel.id, message.author.id)
-        word = text.lower().strip(" !.,!?")
-        pending = take_pending(key)
-        if pending and word in ("да", "давай", "yes", "ок", "ok", "подтверждаю"):
-            PENDING.pop(key, None)
-            actions = pending.get("actions") or [pending["action"]]
-            if not all(may_run(a, message.author, message.guild) for a in actions):
-                await message.reply("Менять сервер может только администратор или тот, кому владелец дал право.")
-                return
-            LAST_ACTION[key] = {"text": pending.get("text", ""), "ts": time.time()}
-            results = await execute_batch(message.channel, message.guild, message.author, actions)
-            for chunk in split_text("\n".join(results)):
-                await message.reply(chunk)
-            return
-        if pending and word in ("нет", "no", "отмена", "отменить"):
-            PENDING.pop(key, None)
-            await message.reply("Отменил, ничего не менял.")
-            return
-
-        remember = REMEMBER_RE.match(text)
-        if remember and message.guild:
-            if not can_control(message.author, message.guild):
-                await message.reply("Записывать правила может только тот, у кого есть право «Управление сервером».")
-                return
-            if sa.add_rule(remember.group(2)):
-                await message.reply("Записал в правила. Учту это в следующих запросах.")
-            else:
-                await message.reply("Не получилось записать правило, глянь лог.")
-            return
-
-        last = LAST_ACTION.get(key)
-        if (
-            last
-            and not pending
-            and not looks_like_command(text)
-            and CORRECTION_RE.search(text)
-            and time.time() - last["ts"] < 600
-        ):
-            if sa.save_lesson(last["text"], None, f"пользователь: {text[:80]}"):
-                await message.reply(
-                    f"Понял, запомнил: на «{last['text'][:70]}» больше не трогаю сервер, отвечаю текстом."
-                )
-            else:
-                await message.reply("Понял, больше не трогаю сервер на такие сообщения.")
-            LAST_ACTION.pop(key, None)
-            return
-
-        if not cooldown_ok(message.author.id):
-            await message.reply("Не так быстро, подожди пару секунд.")
-            return
-
-        async def send(text=None, file=None, embed=None):
-            await message.reply(content=text, file=file, embed=embed)
-
-        try:
-            if await handle_memory(send, text, message.author):
-                return
-            if await handle_presence(send, text, message.author):
-                return
-            if await handle_document(send, message.channel, message):
-                return
-            await pipeline(send, text, message.guild, message.author, message.channel, key, source=message)
-        except Exception as e:
-            import traceback
-
-            log("message crash: " + traceback.format_exc())
-            try:
-                await message.reply(f"Ошибка: {type(e).__name__}: {str(e)[:180]}")
-            except Exception:
-                pass
-        return
-    await bot.process_commands(message)
-
-
-def should_supervise():
-    if os.environ.get("MULTIBOT_CHILD"):
-        return False
-    if os.environ.get("MULTIBOT", "0").strip() != "1":
-        return False
+    await interaction.response.send_message(embed=help_loading(0))
     try:
-        cfg = BASE / "bots.txt"
-        if not cfg.exists():
-            return False
-        for raw in cfg.read_text(encoding="utf-8").splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-            parts = [p.strip() for p in line.split("|")]
-            if len(parts) > 1 and parts[1]:
-                return True
-            if len(parts) == 1 and parts[0]:
-                return True
-    except Exception as e:
-        log(f"bots.txt read error: {e!r}")
-    return False
-
-
-async def main():
-    if should_supervise():
-        log("найден bots.txt — запускаю несколько ботов через лаунчер")
-        import multibot
-
-        await asyncio.get_running_loop().run_in_executor(None, multibot.main)
-        return
-    if not TOKEN or not API_KEY:
-        log("Нет DISCORD_TOKEN или API_KEY в .env — запуск отменён.")
-        return
-    async with bot:
-        await bot.start(TOKEN)
-
-
-if __name__ == "__main__":
-    import traceback
-
-    try:
-        asyncio.run(main())
-    except KeyboardInterrupt:
-        log("stopped")
+        message = await interaction.original_response()
     except Exception:
-        log("crash: " + traceback.format_exc())
-        raise
+        return
+    for step in (2, 3, 5):
+        await asyncio.sleep(0.25)
+        try:
+            await message.edit(embed=help_loading(step))
+        except Exception:
+            break
+    try:
+        await message.edit(embed=help_embed(0), view=make_help_view(0, interaction.user.id))
+    except Exception as e:
+        log(f"help menu error: {e!r}")
+
+
