@@ -63,7 +63,41 @@ IMAGE_CD = {}
 IMAGE_COOLDOWN = 25
 TICKET_ACTIONS = {"create_ticket", "close_ticket"}
 MAX_REPLY = 1900
-BUILD = "2026-12-08-activity"
+BUILD = "2026-12-08-logrotate"
+
+
+LOG_KEEP_DAYS = int(os.environ.get("LOG_KEEP_DAYS", "7") or 7)
+LOG_MAX_MB = float(os.environ.get("LOG_MAX_MB", "5") or 5)
+_LOG_WRITES = 0
+
+
+def prune_log():
+    try:
+        if not LOG.exists():
+            return
+        cutoff = time.time() - LOG_KEEP_DAYS * 86400
+        kept = []
+        for line in LOG.read_text(encoding="utf-8", errors="ignore").splitlines():
+            match = re.match(r"\[(\d{2})\.(\d{2})\.(\d{4}) (\d{2}):(\d{2}):(\d{2})\]", line)
+            if match:
+                dd, mm, yy, hh, mi, ss = map(int, match.groups())
+                try:
+                    ts = time.mktime((yy, mm, dd, hh, mi, ss, 0, 0, -1))
+                except Exception:
+                    ts = time.time()
+                if ts < cutoff:
+                    continue
+            kept.append(line)
+        text = "\n".join(kept) + ("\n" if kept else "")
+        limit = int(LOG_MAX_MB * 1024 * 1024)
+        if len(text.encode("utf-8")) > limit:
+            text = text.encode("utf-8")[-limit:].decode("utf-8", errors="ignore")
+            cut = text.find("\n")
+            if cut > 0:
+                text = text[cut + 1:]
+        LOG.write_text(text, encoding="utf-8")
+    except Exception as e:
+        print(f"log prune failed: {e!r}", flush=True)
 
 
 def mem_mb():
@@ -84,12 +118,16 @@ def _on_signal(signum, frame):
 
 
 def log(msg):
-    line = f"[{time.strftime('%d.%m.%Y %H:%M:%S')}] {msg}"
+    global _LOG_WRITES
+    line = f"[{time.strftime('%d.%m.%Y %H:%M:%S')}] {str(msg)[:4000]}"
     try:
         with open(LOG, "a", encoding="utf-8") as f:
             f.write(line + "\n")
     except Exception:
         pass
+    _LOG_WRITES += 1
+    if _LOG_WRITES % 500 == 0:
+        prune_log()
     try:
         print(line, flush=True)
     except Exception:
@@ -2195,7 +2233,9 @@ async def pipeline(send, text, guild, member, channel, key, source=None):
 
 @bot.event
 async def on_ready():
-    log(f"storage: {extras.DATA_DIR} | pid: {os.getpid()} | rss: {mem_mb()} MB")
+    prune_log()
+    log(f"storage: {extras.DATA_DIR} | pid: {os.getpid()} | rss: {mem_mb()} MB | "
+        f"лог: {LOG_KEEP_DAYS} дн / {LOG_MAX_MB} МБ")
     if memo.__class__.__name__ == "_NoMemo":
         log("ВНИМАНИЕ: memo.py не найден — память отключена, залей memo.py в папку бота")
     try:
@@ -2486,11 +2526,12 @@ async def on_error(event, *args, **kwargs):
 async def on_message(message: discord.Message):
     if message.author.bot:
         return
-    try:
-        log(f"msg from {message.author} in {getattr(message.channel, 'id', '?')}: "
-            f"{(message.content or '')[:60]!r}")
-    except Exception:
-        pass
+    if os.environ.get("LOG_MESSAGES", "0") == "1":
+        try:
+            log(f"msg from {message.author} in {getattr(message.channel, 'id', '?')}: "
+                f"{(message.content or '')[:60]!r}")
+        except Exception:
+            pass
     if await spam_check(message):
         return
 
