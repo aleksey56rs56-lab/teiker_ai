@@ -11,9 +11,13 @@ IN_PROMPT = 12
 
 
 def _log(msg):
+    path = extras.storage_path("memo.log")
     try:
-        with open(extras.storage_path("bot.log"), "a", encoding="utf-8") as f:
+        with open(path, "a", encoding="utf-8") as f:
             f.write(f"[{time.strftime('%d.%m.%Y %H:%M:%S')}] memo: {msg}\n")
+        if path.stat().st_size > 1024 * 1024:
+            lines = path.read_text(encoding="utf-8", errors="ignore").splitlines()[-1000:]
+            path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     except Exception:
         pass
 
